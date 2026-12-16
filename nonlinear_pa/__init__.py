@@ -23,13 +23,13 @@ class LogAdvance(NamedTuple):
     @classmethod
     def from_command(cls, gcmd, default_q_min=LOG_Q_MIN):
         alpha = gcmd.get_float("ALPHA", None)
-        if alpha is None or not math.isfinite(alpha) or alpha <= 0:
-            raise gcmd.error("Expected finite ALPHA > 0")
+        if alpha is None or not math.isfinite(alpha) or alpha < 0:
+            raise gcmd.error("Expected finite ALPHA >= 0")
         q_min = gcmd.get_float("Q_MIN", default_q_min)
         if q_min is None or not math.isfinite(q_min) or q_min <= 0:
             raise gcmd.error("Expected finite Q_MIN > 0 in mm^3/s")
         law = cls(alpha, q_min)
-        if not 0 < law.k_max < math.inf:
+        if alpha and not 0 < law.k_max < math.inf:
             raise gcmd.error("Expected finite positive ALPHA / Q_MIN")
         return law
 
@@ -40,6 +40,8 @@ def _library(ffi):
         """
         struct stepper_kinematics *flow_log_position_alloc(double, double,
                                                            double, double);
+        int flow_reserve_alpha(struct stepper_kinematics *);
+        int flow_set_alpha(struct stepper_kinematics *, double, double);
         void flow_transfer(struct stepper_kinematics *,
                            const struct stepper_kinematics *);
         void flow_free(struct stepper_kinematics *);
@@ -49,6 +51,8 @@ def _library(ffi):
     lib = ffi.dlopen(str(LIB))
     # Fail on a stale library at connect time, before the first move.
     lib.flow_log_position_alloc
+    lib.flow_reserve_alpha
+    lib.flow_set_alpha
     lib.flow_transfer
     lib.flow_free
     return lib
@@ -65,14 +69,14 @@ class FlowAdvance:
         if not all(map(math.isfinite, (self.default_smooth_time, self.default_q_min))):
             raise config.error("Non-finite nonlinear_pa coefficient")
         self.active = None
-        self.law = None
+        self.law = LogAdvance(0.0, self.default_q_min)
         self.smooth_time = self.default_smooth_time
         self.printer.register_event_handler("klippy:connect", self._connect)
         self.printer.lookup_object("gcode").register_command(
             "SET_NONLINEAR_PA",
             self.command,
-            desc="Enable NPA with ENABLE=1 ALPHA=mm^3 [Q_MIN=mm^3/s] "
-            "[SMOOTH_TIME=seconds]. Use ENABLE=0 to disable.",
+            desc="Set ALPHA=mm^3 [Q_MIN=mm^3/s] [SMOOTH_TIME=seconds]. "
+            "ALPHA=0 restores stock PA. Omit parameters to show status.",
         )
 
     def _connect(self):
@@ -91,7 +95,7 @@ class FlowAdvance:
         except (ValueError, OSError, AttributeError) as exc:
             raise self.printer.config_error("nonlinear_pa: %s" % exc) from exc
 
-    def _switch(self, law, smooth_time):
+    def _check_ownership(self):
         stepper = self.drive.stepper
         native = self.drive.sk_extruder
         current = native if self.active is None else self.active
@@ -102,8 +106,12 @@ class FlowAdvance:
             raise self.printer.command_error(
                 "Another module owns the extruder or its queue"
             )
-        new = native
-        if law is not None:
+        return current
+
+    def _switch(self, law, smooth_time):
+        current = self._check_ownership()
+        new = self.drive.sk_extruder
+        if law.alpha:
             raw = self.lib.flow_log_position_alloc(
                 self.extruder.filament_area, smooth_time, *law
             )
@@ -112,13 +120,26 @@ class FlowAdvance:
             new = self.ffi.gc(raw, self.lib.flow_free)
         self.toolhead.flush_step_generation()
         self.lib.flow_transfer(new, current)
-        stepper.set_stepper_kinematics(new)
-        self.active = new if law is not None else None
-        self.law = (
-            law if law is not None else self.law._replace(q_min=self.default_q_min)
-        )
+        self.drive.stepper.set_stepper_kinematics(new)
+        self.active = new if law.alpha else None
+        self.law = law
         self.smooth_time = smooth_time
         self.queuing.check_step_generation_scan_windows()
+
+    def _update_alpha(self, law):
+        solver = self._check_ownership()
+        if not self.lib.flow_reserve_alpha(solver):
+            raise self.printer.command_error(
+                "Cannot allocate nonlinear_pa ALPHA change"
+            )
+
+        def apply(print_time):
+            if not self.lib.flow_set_alpha(solver, print_time, law.alpha):
+                raise RuntimeError("Invalid nonlinear_pa ALPHA schedule")
+
+        # Klipper supplies the end time of the last move before the command.
+        self.toolhead.register_lookahead_callback(apply)
+        self.law = law
 
     def get_status(self, eventtime):
         return dict(
@@ -128,48 +149,46 @@ class FlowAdvance:
             supports_q_min=True,
             enabled=self.active is not None,
             extruder=self.name,
-            alpha=self.law.alpha if self.law else None,
-            q_min=self.law.q_min if self.law else self.default_q_min,
-            k_max=self.law.k_max if self.law else None,
+            alpha=self.law.alpha,
+            q_min=self.law.q_min,
+            k_max=self.law.k_max,
             smooth_time=self.smooth_time,
         )
 
     def command(self, gcmd):
         keys = set(gcmd.get_command_parameters())
-        unknown = keys - {"ENABLE", "ALPHA", "Q_MIN", "SMOOTH_TIME"}
+        unknown = keys - {"ALPHA", "Q_MIN", "SMOOTH_TIME"}
         if unknown:
             raise gcmd.error(
                 "Unsupported nonlinear_pa parameter: " + sorted(unknown)[0]
             )
         if keys:
-            enabled = gcmd.get_int("ENABLE", None, minval=0, maxval=1)
-            if enabled:
-                law = LogAdvance.from_command(gcmd, self.default_q_min)
-                smooth = gcmd.get_float("SMOOTH_TIME", self.default_smooth_time)
-                if not 0.0 < smooth <= MAX_SMOOTH_TIME:
-                    raise gcmd.error(
-                        "Expected 0 < SMOOTH_TIME <= %g s" % MAX_SMOOTH_TIME
+            law = LogAdvance.from_command(gcmd, self.law.q_min)
+            smooth = gcmd.get_float("SMOOTH_TIME", self.smooth_time)
+            if not 0.0 < smooth <= MAX_SMOOTH_TIME:
+                raise gcmd.error("Expected 0 < SMOOTH_TIME <= %g s" % MAX_SMOOTH_TIME)
+            if not law.alpha:
+                if self.active is not None:
+                    self._switch(
+                        LogAdvance(0.0, self.default_q_min), self.default_smooth_time
                     )
-                if self.active is None:
-                    self._switch(law, smooth)
-                elif self.law != law or self.smooth_time != smooth:
-                    raise gcmd.error("Disable nonlinear_pa before changing settings")
-            elif keys != {"ENABLE"}:
-                raise gcmd.error("ALPHA, Q_MIN and SMOOTH_TIME require ENABLE=1")
-            elif self.active is not None:
-                self._switch(None, self.default_smooth_time)
+            elif self.active is None:
+                self._switch(law, smooth)
+            elif law.q_min != self.law.q_min or smooth != self.smooth_time:
+                raise gcmd.error("Set ALPHA=0 before changing Q_MIN or SMOOTH_TIME")
+            elif law.alpha != self.law.alpha:
+                self._update_alpha(law)
 
         info = "nonlinear_pa extruder=%s model=log enabled=%d stock_pa=%.6f" % (
             self.name,
             self.active is not None,
             self.drive.pressure_advance,
         )
-        if self.law:
-            info += " alpha=%s q_min=%s k_max=%.12g" % (
-                self.law.alpha,
-                self.law.q_min,
-                self.law.k_max,
-            )
+        info += " alpha=%s q_min=%s k_max=%.12g" % (
+            self.law.alpha,
+            self.law.q_min,
+            self.law.k_max,
+        )
         gcmd.respond_info("%s smooth_time=%s" % (info, self.smooth_time))
 
 

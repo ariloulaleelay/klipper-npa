@@ -87,7 +87,8 @@ compare_linear(double k, double smooth)
 // Query positions backwards within each simulated flush at 8 kHz.
 int
 log_profile(double alpha, double q_min, double smooth, int n,
-            const double phases[][4], int count, double chunk, double result[])
+            const double phases[][4], const double changes[],
+            int count, double chunk, double result[])
 {
     const double area = 2.4, origin = 123., e0 = 7.;
     struct stepper_kinematics *sk =
@@ -124,8 +125,24 @@ log_profile(double alpha, double q_min, double smooth, int n,
     tail->start_pos.x = e;
     tail->print_time = time;
     tail->move_t = 1.;
-    int from = 0;
+    int from = 0, next = 0;
     for (double until = origin+chunk; from < count; until += chunk) {
+        int ready = next;
+        while (ready < n && moves[ready+1].print_time <= until + smooth*.5) {
+            if (changes[ready] && !flow_reserve_alpha(sk)) {
+                flow_free(sk);
+                return -3;
+            }
+            ++ready;
+        }
+        while (next < ready) {
+            double start = moves[next+1].print_time;
+            if (changes[next] && !flow_set_alpha(sk, start, changes[next])) {
+                flow_free(sk);
+                return -2;
+            }
+            ++next;
+        }
         struct move *first = list_next_entry(head, node);
         int to = (int)fmin(count-1, floor((until-origin)*8000.));
         struct move *m = tail;

@@ -2,27 +2,104 @@
 // Logarithmic pressure advance. Smooth the corrected filament position once.
 #include <math.h>
 #include <stddef.h>  // offsetof in Klipper's list macros
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "itersolve.h"
 #include "trapq.h"
 
+struct log_params {
+    double area, half;  // Filament area (mm^2), half the smoothing window (s).
+    double alpha, q_min;
+};
+
+struct alpha_change {
+    double time, alpha;
+};
+
 struct log_advance {
     struct stepper_kinematics sk;
-    double area, half;  // Filament area (mm^2), half the smoothing window (s).
-    double alpha, q_min, k_max;
+    struct log_params initial;
+    struct alpha_change *changes;
+    size_t count, pending, capacity;
 };
+
+// Count changes up to and including this move's start. The step solver can
+// query earlier positions after later ones, even within a single flush.
+static size_t
+changes_through(const struct log_advance *pa, double time)
+{
+    size_t lo = 0, hi = pa->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (pa->changes[mid].time <= time)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+// Reserve storage when accepting the G-code, not later in the planner.
+// Several commands can be waiting for their move times at once.
+int
+flow_reserve_alpha(struct stepper_kinematics *sk)
+{
+    struct log_advance *pa = (struct log_advance *)sk;
+    // Keep the value needed by the left edge of the next smoothing window.
+    size_t old = changes_through(pa, sk->last_flush_time - pa->initial.half);
+    if (old) {
+        pa->initial.alpha = pa->changes[old - 1].alpha;
+        pa->count -= old;
+        memmove(pa->changes, pa->changes + old, pa->count * sizeof(*pa->changes));
+    }
+    if (pa->count + pa->pending == pa->capacity) {
+        size_t capacity = pa->capacity ? 2 * pa->capacity : 8;
+        if (capacity <= pa->capacity || capacity > SIZE_MAX / sizeof(*pa->changes))
+            return 0;
+        void *changes = realloc(pa->changes, capacity * sizeof(*pa->changes));
+        if (!changes)
+            return 0;
+        pa->changes = changes;
+        pa->capacity = capacity;
+    }
+    pa->pending++;
+    return 1;
+}
+
+// Called from lookahead, before Klipper generates steps for the new moves.
+int
+flow_set_alpha(struct stepper_kinematics *sk, double time, double alpha)
+{
+    struct log_advance *pa = (struct log_advance *)sk;
+    double k = alpha / pa->initial.q_min;
+    if (!pa->pending || !isfinite(time) || !(alpha > 0. && k > 0. && isfinite(k)))
+        return 0;
+    pa->pending--;
+    if (pa->count) {
+        struct alpha_change *last = &pa->changes[pa->count - 1];
+        if (time < last->time)
+            return 0;
+        if (time == last->time) {
+            last->alpha = alpha;
+            return 1;
+        }
+    }
+    pa->changes[pa->count++] = (struct alpha_change){ time, alpha };
+    return 1;
+}
 
 // B(q) in mm^3 is the integral of alpha / max(q, q_min) from 0 to q.
 static double
-advance_volume(const struct log_advance *pa, double q)
+advance_volume(const struct log_params *pa, double q)
 {
     if (q <= pa->q_min)
-        return pa->k_max * q;
+        return (pa->alpha / pa->q_min) * q;
     return pa->alpha * (1. + log(q / pa->q_min));
 }
 
 static double
-weighted_position(const struct log_advance *pa, const struct move *m,
+weighted_position(const struct log_params *pa, const struct move *m,
                   double base, double centre, double t)
 {
     double v = m->start_v + t*m->half_accel;
@@ -39,7 +116,7 @@ weighted_position(const struct log_advance *pa, const struct move *m,
 // Integrate one side of the triangular window within a single Klipper move.
 // A linear flow ramp can cross q_min only once, in either direction.
 static double
-integrate_half(const struct log_advance *pa, const struct move *m,
+integrate_half(const struct log_params *pa, const struct move *m,
                double base, double centre, double lo, double hi)
 {
     if (lo >= hi)
@@ -83,7 +160,8 @@ static double
 smoothed_position(struct stepper_kinematics *sk, struct move *m, double t)
 {
     const struct log_advance *pa = (struct log_advance *)sk;
-    double h = pa->half, base = m->start_pos.x, total = 0.;
+    struct log_params params = pa->initial;
+    double h = params.half, base = m->start_pos.x, total = 0.;
     if (!m->node.next)
         return base + t*(m->start_v + t*m->half_accel);
     // Keep all times relative to the start of the move being integrated
@@ -93,10 +171,14 @@ smoothed_position(struct stepper_kinematics *sk, struct move *m, double t)
         t += m->move_t;
     }
     for (;;) {
+        // A window can straddle multiple ALPHA changes. Apply each before
+        // smoothing, so the position stays continuous across the boundary.
+        size_t n = changes_through(pa, m->print_time);
+        params.alpha = n ? pa->changes[n - 1].alpha : pa->initial.alpha;
         double lo = fmax(0., t-h), hi = fmin(m->move_t, t+h);
         double b = m->start_pos.x - base;
-        total += integrate_half(pa, m, b, t, lo, fmin(t, hi));
-        total += integrate_half(pa, m, b, t, fmax(t, lo), hi);
+        total += integrate_half(&params, m, b, t, lo, fmin(t, hi));
+        total += integrate_half(&params, m, b, t, fmax(t, lo), hi);
         if (t+h <= m->move_t)
             break;
         t -= m->move_t;
@@ -117,14 +199,10 @@ flow_log_position_alloc(double area, double smooth, double alpha, double q_min)
     struct log_advance *pa = calloc(1, sizeof(*pa));
     if (!pa)
         return NULL;
-    pa->area = area;
-    pa->half = smooth*.5;
-    pa->alpha = alpha;
-    pa->q_min = q_min;
-    pa->k_max = k_max;
+    pa->initial = (struct log_params){ area, smooth*.5, alpha, q_min };
     pa->sk.active_flags = AF_X;
     pa->sk.calc_position_cb = smoothed_position;
-    pa->sk.gen_steps_pre_active = pa->sk.gen_steps_post_active = pa->half;
+    pa->sk.gen_steps_pre_active = pa->sk.gen_steps_post_active = pa->initial.half;
     return &pa->sk;
 }
 
@@ -139,5 +217,7 @@ flow_transfer(struct stepper_kinematics *dst, const struct stepper_kinematics *s
 void
 flow_free(struct stepper_kinematics *sk)
 {
+    if (sk)
+        free(((struct log_advance *)sk)->changes);
     free(sk);
 }

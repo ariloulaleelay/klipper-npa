@@ -100,6 +100,88 @@ class Installer(unittest.TestCase):
         self.assertEqual(list(backups.glob("*/nonlinear_pa")), [backup])
         self.assertEqual(self.config.read_bytes(), tuned)
 
+    def test_migrate_standard_macros_and_keep_save_config(self):
+        self.invoke()
+        current = self.config.read_bytes()
+        self.assertIn(b"SET_NONLINEAR_PA {rawparams}", current)
+        self.assertIn(b"SET_NONLINEAR_PA ALPHA=0", current)
+        self.assertNotIn(b"ENABLE=", current)
+        legacy = current.replace(b"SET_NONLINEAR_PA {", b"SET_NONLINEAR_PA ENABLE=1 {")
+        legacy = legacy.replace(b"ALPHA=0", b"ENABLE=0")
+        self.config.write_bytes(legacy)
+        self.assertNotIn("WARNING", self.invoke())
+        self.assertEqual(self.config.read_bytes(), current)
+        backups = list(self.config.parent.glob("*.bak"))
+        self.assertCountEqual([p.read_bytes() for p in backups], [ORIGINAL, legacy])
+        self.invoke()
+        self.assertEqual(self.config.read_bytes(), current)
+        self.assertEqual(len(list(self.config.parent.glob("*.bak"))), 2)
+
+    def test_migrate_included_macros_and_warn_on_custom_commands(self):
+        self.invoke()
+        folder = self.config.parent / "macros"
+        folder.mkdir()
+        standard = folder / "standard.cfg"
+        previous = (
+            b"[gcode_macro NPA_OFF]\ngcode:\n    M400\n    SET_NONLINEAR_PA ENABLE=0\n"
+            b"\n[gcode_macro NPA_TOWER]\ngcode:\n    M400\n"
+            b"    SET_NONLINEAR_PA ENABLE=0\n"
+            b"    SET_NONLINEAR_PA ENABLE=1 ALPHA={params.ALPHA} Q_MIN=1 SMOOTH_TIME=0.040"
+        )
+        standard.write_bytes(previous)
+        custom = folder / "custom.cfg"
+        other = (
+            b"[gcode_macro NPA_ON]\ngcode:\n    M400\n"
+            b"    SET_NONLINEAR_PA ENABLE=1 {rawparams}\n    G4 P25\n"
+            b"[gcode_macro START_PRINT]\ngcode:\n"
+            b"    set_nonlinear_pa ALPHA=0.4 enable=1\n"
+            b"[gcode_macro IGNORE]\ngcode:\n    M400 ; SET_NONLINEAR_PA ENABLE=0\n"
+        )
+        custom.write_bytes(other)
+        main = (
+            b"[nonlinear_pa]\nsmooth_time: 0.035\n[include macros/*.cfg]\n" + ORIGINAL
+        )
+        self.config.write_bytes(main)
+        output = self.invoke()
+        self.assertIn("WARNING: [gcode_macro NPA_ON]", output)
+        self.assertIn("WARNING: [gcode_macro START_PRINT]", output)
+        self.assertEqual(output.count("WARNING:"), 2)
+        self.assertIn("ALPHA=0", output)
+        self.assertEqual(custom.read_bytes(), other)
+        self.assertEqual(self.config.read_bytes(), main)
+        self.assertEqual(
+            standard.read_bytes(),
+            b"[gcode_macro NPA_OFF]\ngcode:\n    M400\n    SET_NONLINEAR_PA ALPHA=0\n"
+            b"\n[gcode_macro NPA_TOWER]\ngcode:\n"
+            b"    SET_NONLINEAR_PA ALPHA={params.ALPHA} Q_MIN=1 SMOOTH_TIME=0.040",
+        )
+        (backup,) = folder.glob("*.bak")
+        self.assertEqual(backup.read_bytes(), previous)
+
+    def test_failed_second_file_migration_restores_first_and_plugin(self):
+        old = self.previous_version()
+        other = self.config.parent / "off.cfg"
+        original = b"[include off.cfg]\n" + ORIGINAL
+        legacy = (
+            b"[gcode_macro NPA_OFF]\ngcode:\n    M400\n    SET_NONLINEAR_PA ENABLE=0\n"
+        )
+        self.config.write_bytes(original)
+        other.write_bytes(legacy)
+        write = install.write_config
+
+        def fail_second(path, before, after, **kwargs):
+            if path == self.config.resolve():
+                self.assertIn(b"ALPHA=0", other.read_bytes())
+                raise PermissionError("config locked")
+            write(path, before, after, **kwargs)
+
+        with patch("install.write_config", side_effect=fail_second):
+            with self.assertRaisesRegex(PermissionError, "config locked"):
+                self.invoke()
+        self.assertEqual(other.read_bytes(), legacy)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.assertEqual({p.name: p.read_bytes() for p in self.target.iterdir()}, old)
+
     def test_same_sources_still_install_rebuilt_library(self):
         self.invoke()
         lib = self.target / "nonlinear_pa.so"

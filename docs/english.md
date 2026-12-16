@@ -1,12 +1,12 @@
 # NPA · Nonlinear Pressure Advance for Klipper
 
-[Русский](../README.md) · [Quickstart](#quickstart) · [Updating](#updating) · [Macros](#npa_on-and-npa_off-macros) · [Plugin](../nonlinear_pa) · [Offline calibration](../calibrate.py) · [Tests](../tests)
+[Русский](../README.md) · [Quickstart](#quickstart) · [Updating](#updating) · [Controls](#controls) · [Macros](#npa_on-and-npa_off-macros) · [Plugin](../nonlinear_pa) · [Offline calibration](../calibrate.py) · [Tests](../tests)
 
 NPA varies the pressure advance coefficient with volumetric flow. It aims to keep a line even as the nozzle slows down, stops and starts moving again. The plugin computes a filament position offset and smooths the corrected position once. Klipper's original extruder kinematics are restored when NPA is disabled.
 
 ## Quickstart
 
-Wait until the printer is idle. Connect to the Klipper host over SSH and run these three commands.
+Connect to the Klipper host over SSH.
 
 ~~~sh
 git clone https://github.com/ariloulaleelay/klipper-npa.git
@@ -38,7 +38,7 @@ Use `NPA_OFF` in your end G-code to restore stock PA.
 
 ## Updating
 
-Wait until the printer is idle and connect to the Klipper host over SSH. If you cloned NPA into a different folder, use that path in the first command.
+Connect to the Klipper host over SSH. If you cloned NPA into a different folder, use that path in the first command.
 
 ~~~sh
 cd ~/klipper-npa
@@ -54,17 +54,52 @@ sudo systemctl restart klipper
 
 Run `SET_NONLINEAR_PA` in the printer console. Expect `enabled=0` after the restart.
 
-The installer rebuilds the library and preserves your settings and macros. When the source files change, it saves the previous plugin under `~/klipper-npa-backups/` and prints the exact path. If the build fails, the previous installation stays in place.
+The installer rebuilds the library and updates the standard macros. It backs up each configuration file before editing it. When the source files change, it saves the previous plugin under `~/klipper-npa-backups/`. If the build fails, the previous installation stays in place.
+
+Use the [new syntax](#set_nonlinear_pa) in custom macros and saved G-code. The installer warns about obsolete commands in custom macros and leaves those macros unchanged.
 
 ## Controls
 
-`SET_NONLINEAR_PA` without arguments reports the current settings. Check for `enabled=1` after enabling NPA. Without macros, use `M400` followed by `SET_NONLINEAR_PA ENABLE=1 ALPHA=0.462`. Before changing settings, run `M400` and `SET_NONLINEAR_PA ENABLE=0`. The commands leave `printer.cfg` unchanged. NPA starts disabled after a restart.
+### SET_NONLINEAR_PA
 
-| Parameter | Value and units | If omitted |
+**Enable NPA** with the configured threshold and smoothing window.
+
+~~~gcode
+SET_NONLINEAR_PA ALPHA=0.462
+~~~
+
+**Change `ALPHA` during a print** without pausing. The threshold and smoothing window stay the same.
+
+~~~gcode
+SET_NONLINEAR_PA ALPHA=0.500
+~~~
+
+**Check the status** and current settings.
+
+~~~gcode
+SET_NONLINEAR_PA
+~~~
+
+**Disable NPA** and restore stock PA.
+
+~~~gcode
+SET_NONLINEAR_PA ALPHA=0
+~~~
+
+To change `Q_MIN` or `SMOOTH_TIME`, disable NPA and enable it with the new settings.
+
+~~~gcode
+SET_NONLINEAR_PA ALPHA=0
+SET_NONLINEAR_PA ALPHA=0.500 Q_MIN=1.5 SMOOTH_TIME=0.035
+~~~
+
+| Parameter | Value | When enabling NPA |
 |---|---|---|
-| `ALPHA` | Positive coefficient in mm³ | Required with `ENABLE=1` |
+| `ALPHA` | Coefficient in mm³. A positive value enables NPA, zero disables it | Required |
 | `Q_MIN` | Positive flow threshold in mm³/s | Configured `q_min`, default 1 |
 | `SMOOTH_TIME` | Full window width, 0 < T ≤ 0.2 s | Configured `smooth_time` |
+
+These commands leave `printer.cfg` unchanged. Klipper starts with NPA disabled.
 
 ### NPA_ON and NPA_OFF macros
 
@@ -75,7 +110,7 @@ Both [macros](../examples/npa_macros.cfg) are installed automatically and includ
 | Start G-code | `NPA_ON ALPHA=0.462` | Enables NPA with the configured threshold and window |
 | End G-code | `NPA_OFF` | Restores stock PA |
 
-You can override the settings for one print with `NPA_ON ALPHA=0.462 Q_MIN=1 SMOOTH_TIME=0.040`. Call `NPA_OFF` before changing settings. The [calibration tower](#calibration-tower) uses the separate `NPA_TOWER` macro.
+You can override the settings for one print with `NPA_ON ALPHA=0.462 Q_MIN=1 SMOOTH_TIME=0.040`. To change only `ALPHA` without pausing, use `SET_NONLINEAR_PA ALPHA=0.500`.
 
 ## Try the calibration without a printer
 
@@ -103,14 +138,13 @@ The error columns come from the same 7 ms stop experiment at 16 mm³/s, `Q_MIN=1
 **You can tune `ALPHA` with a standard pressure advance tower.** Keep `Q_MIN` and `SMOOTH_TIME` fixed, vary `ALPHA` with height and inspect the corners. No photos or discharge measurements are required.
 
 1. Slice the [standard Klipper square tower](https://www.klipper3d.org/Pressure_Advance.html). For this example use a 35 mm tall model, 0.20 mm layers including the first, no raft and no infill. Keep speed and acceleration settings constant and disable automatic stock PA changes in the slicer.
-2. Add the contents of [npa_tower.cfg](../examples/npa_tower.cfg) to `printer.cfg` and restart Klipper. The macro fixes `Q_MIN=1` and `SMOOTH_TIME=0.040`. Adjust these in the macro to match your profile.
-3. Insert this [`TUNING_TOWER`](https://www.klipper3d.org/G-Codes.html#tuning_tower) command after your start routine and before the first tower layer. The example covers 0.30–0.60 mm³. Choose a range your drive can handle and keep `START` positive.
+2. Insert this [`TUNING_TOWER`](https://www.klipper3d.org/G-Codes.html#tuning_tower) command after your start routine and before the first tower layer. The example covers 0.30–0.60 mm³. Choose a range your drive can handle and keep `START` positive.
 
 ~~~gcode
-TUNING_TOWER COMMAND=NPA_TOWER PARAMETER=ALPHA START=0.30 STEP_DELTA=0.05 STEP_HEIGHT=5 SKIP=0.1
+TUNING_TOWER COMMAND=SET_NONLINEAR_PA PARAMETER=ALPHA START=0.30 STEP_DELTA=0.05 STEP_HEIGHT=5 SKIP=0.1
 ~~~
 
-Klipper sends only `ALPHA` to the macro. At each change, `NPA_TOWER` waits for queued moves with `M400`, disables NPA and enables it with the new α. Targeting `SET_NONLINEAR_PA` directly would omit the required `ENABLE=1`. A slicer tower that sends `SET_PRESSURE_ADVANCE` changes stock PA.
+Klipper sends the new `ALPHA` directly to NPA. The first positive value enables NPA. Subsequent values take effect at move boundaries without a pause. The threshold and smoothing window stay fixed. A slicer tower that sends `SET_PRESSURE_ADVANCE` changes stock PA.
 
 Each 5 mm band increases α by 0.05 mm³. At a 0.20 mm layer height, `SKIP=0.1` gives 25 layers per band. A taller print would keep increasing α.
 
@@ -119,9 +153,9 @@ Each 5 mm band increases α by 0.05 mm³. At a 0.20 mm layer height, `SKIP=0.1` 
 | Center height (mm) | 2.5 | 7.5 | 12.5 | 17.5 | 22.5 | 27.5 | 32.5 |
 | `ALPHA` (mm³) | 0.30 | 0.35 | 0.40 | 0.45 | 0.50 | 0.55 | 0.60 |
 
-Inspect the middle of each band, ignoring the seam corner and the first layer after each change. Low compensation can leave bulges. Excessive compensation can round the corners or thin the extrusion just before them. If the cleanest corners are in band 5 at about 22.5 mm, use `ALPHA=0.50`. Refine with a smaller step around the best value.
+Inspect the middle of each band, ignoring the seam corner. Low compensation can leave bulges. Excessive compensation can round the corners or thin the extrusion just before them. If the cleanest corners are in band 5 at about 22.5 mm, use `ALPHA=0.50`. Refine with a smaller step around the best value.
 
-After the print finishes or is cancelled and the printer is idle, run `RESTART` from the console to clear tower mode. Remove `TUNING_TOWER` from the start G-code. For subsequent prints, pass the selected `ALPHA` to `SET_NONLINEAR_PA ENABLE=1` with the same threshold and window. NPA uses mm³ for `ALPHA`. Stock `pressure_advance` uses seconds.
+Run `RESTART` in the printer console to clear tower mode. Remove `TUNING_TOWER` from the start G-code. Use the selected coefficient, for example `SET_NONLINEAR_PA ALPHA=0.50`, with the same threshold and window. NPA uses mm³ for `ALPHA`. Stock `pressure_advance` uses seconds.
 
 ## How the calculation works
 
@@ -139,6 +173,8 @@ $$
 The [native callback](../nonlinear_pa/nonlinear_pa.c) adds $B/A$ to the nominal filament position on PA-eligible printing moves. Travel, retraction and priming retain their nominal positions before smoothing. A single triangular kernel $(h-|u|)/h^2$ over $|u|\le h$ smooths the entire position signal. The half-width $h$ is half of `SMOOTH_TIME`.
 
 For α = 0.462 mm³ and $Q_0=1$ mm³/s at 16 mm³/s, the local coefficient is 0.028875 s and the volume offset is 1.743 mm³. This is 0.725 mm of 1.75 mm filament before smoothing.
+
+When you change a positive `ALPHA` to another positive value, the status immediately shows the new setting. Each move uses the coefficient scheduled for its start time. If the smoothing window spans a change, the plugin integrates both sides with their respective coefficients. At constant flow, a 40 ms window spreads the transition over 20 ms on each side of the boundary.
 
 ## Fit the initial slope
 
@@ -168,7 +204,7 @@ Fit this signed volume against $\ln(Q/Q_r)$ with a free intercept. The slope is 
 
 ### Build and copy
 
-Open Bash on the Klipper host between print jobs. You need Python 3 and a GNU C11 compiler. Clone the repository or extract the archive from **Code → Download ZIP**. Change into the directory containing `LICENSE` and `nonlinear_pa`.
+You need Python 3 and a GNU C11 compiler. Clone the repository or extract the archive from **Code → Download ZIP**. Change into the directory containing `LICENSE` and `nonlinear_pa`.
 
 Set `K` to the `klippy` directory used by your printer. These commands build the library on the host and install the plugin in `klippy/extras/nonlinear_pa`.
 

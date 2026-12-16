@@ -50,14 +50,13 @@ class Coefficients(unittest.TestCase):
         cmd.get_command_parameters.return_value = args
         cmd.get.side_effect = args.get
         cmd.get_float.side_effect = args.get
-        cmd.get_int.side_effect = lambda key, default, **kw: args.get(key, default)
         cmd.error = ValueError
         self.pa.command(cmd)
         return cmd.respond_info.call_args.args[0]
 
     def test_alpha_only(self):
         pa = self.pa
-        args = dict(ENABLE=1, ALPHA=0.462)
+        args = dict(ALPHA=0.462)
         msg = self.send(**args)
         self.assertIn("model=log enabled=1", msg)
         self.assertEqual(self.send(), msg)
@@ -74,38 +73,99 @@ class Coefficients(unittest.TestCase):
         for key, value in dict(alpha=0.462, q_min=1.0, k_max=0.462).items():
             self.assertAlmostEqual(state[key], value)
             self.assertIn(f"{key}={value}", msg)
-        with self.assertRaises(ValueError):
-            self.send(ENABLE=1, ALPHA=0.463)
+        pa.toolhead.register_lookahead_callback.assert_not_called()
         current = pa.active
-        self.send(ENABLE=0)
+        self.send(ALPHA=0)
         pa.queuing.unregister_flush_callback.assert_not_called()
         pa.lib.flow_transfer.assert_called_with(pa.drive.sk_extruder, current)
         self.assertFalse(pa.get_status(0)["enabled"])
+
+    def test_change_alpha_preserves_overrides_and_uses_lookahead(self):
+        pa = self.pa
+        pending = []
+        pa.toolhead.register_lookahead_callback.side_effect = pending.append
+        self.send(ALPHA=0.462, Q_MIN=1.5, SMOOTH_TIME=0.035)
+        solver = pa.active
+        for alpha in (0.50, 0.50, 0.40):
+            msg = self.send(ALPHA=alpha)
+            self.assertEqual(self.send(), msg)
+            self.assertIn("enabled=1", msg)
+            self.assertIn(f"alpha={alpha}", msg)
+            self.assertIn("q_min=1.5", msg)
+            self.assertIn("smooth_time=0.035", msg)
+            self.assertEqual(pa.get_status(0)["k_max"], alpha / 1.5)
+            self.assertIs(pa.active, solver)
+        self.assertEqual(len(pending), 2)
+        self.assertEqual(pa.lib.flow_reserve_alpha.call_count, 2)
+        pa.lib.flow_set_alpha.assert_not_called()
+        for apply, time, alpha in zip(pending, (3.25, 4.0), (0.50, 0.40)):
+            apply(time)
+            pa.lib.flow_set_alpha.assert_called_with(solver, time, alpha)
+        pa.toolhead.flush_step_generation.assert_called_once()
+        pa.drive.stepper.set_stepper_kinematics.assert_called_once_with(solver)
+        pa.queuing.check_step_generation_scan_windows.assert_called_once()
+
+    def test_change_allocation_failure_keeps_active_alpha(self):
+        pa = self.pa
+        pa.printer.command_error = ValueError
+        before = self.send(ALPHA=0.462)
+        pa.lib.flow_reserve_alpha.return_value = 0
+        with self.assertRaisesRegex(ValueError, "allocate"):
+            self.send(ALPHA=0.50)
+        self.assertEqual(self.send(), before)
+        pa.lib.flow_set_alpha.assert_not_called()
+        pa.toolhead.register_lookahead_callback.assert_not_called()
+        pa.toolhead.flush_step_generation.assert_called_once()
+
+    def test_active_update_checks_ownership(self):
+        pa = self.pa
+        pa.printer.command_error = ValueError
+        before = self.send(ALPHA=0.462)
+        pa.drive.stepper.get_trapq.return_value = object()
+        with self.assertRaisesRegex(ValueError, "queue"):
+            self.send(ALPHA=0.50)
+        self.assertEqual(self.send(), before)
+        pa.toolhead.register_lookahead_callback.assert_not_called()
+
+    def test_zero_restores_stock_pa_and_configured_defaults(self):
+        pa = self.pa
+        pa.drive.pressure_advance = 0.075
+        off = self.send()
+        self.send(ALPHA=0.5, Q_MIN=1.5, SMOOTH_TIME=0.035)
+        self.assertEqual(self.send(ALPHA=0), off)
+        self.assertEqual(self.send(ALPHA=0), off)
+        self.assertIn("stock_pa=0.075", off)
+        pa.drive.stepper.set_stepper_kinematics.assert_called_with(pa.drive.sk_extruder)
+        self.assertEqual(pa.toolhead.flush_step_generation.call_count, 2)
+        self.send(ALPHA=0.3)
+        pa.lib.flow_log_position_alloc.assert_called_with(2.4, 0.015, 0.3, 1.0)
 
     def test_initial_status_and_noop_disable(self):
         state = self.pa.get_status(0)
         self.assertEqual(state["model"], "log")
         self.assertFalse(state["enabled"])
-        self.assertIsNone(state["alpha"])
-        self.assertIsNone(state["k_max"])
+        self.assertEqual(state["alpha"], 0)
+        self.assertEqual(state["k_max"], 0)
         self.assertEqual(state["q_min"], LOG_Q_MIN)
-        self.assertEqual(self.send(), self.send(ENABLE=0))
+        self.assertEqual(self.send(), self.send(ALPHA=0))
         self.pa.toolhead.flush_step_generation.assert_not_called()
 
     def test_removed_parameters_cannot_change_kinematics(self):
         for active in (False, True):
             if active:
-                self.send(ENABLE=1, ALPHA=0.462)
+                self.send(ALPHA=0.462)
             before = self.pa.get_status(0)
             self.pa.toolhead.reset_mock()
             self.pa.drive.stepper.reset_mock()
             for args in (
-                dict(MODEL=40, ENABLE=1),
-                dict(MODEL=50, ENABLE=0),
-                dict(ENABLE=1, ALPHA=0.5, K_MIN=0.065, K_MAX=0.4),
-                dict(ENABLE=1, B_TABLE="0:0,1:0.1"),
-                dict(ENABLE=0, LEAD_TIME=0),
-                dict(ENABLE=1, ALPHA=0.5, BALANCE=1),
+                dict(ENABLE=1, ALPHA=0.462),
+                dict(ENABLE=0),
+                dict(MODEL=40, ALPHA=0.4),
+                dict(MODEL=50, ALPHA=0),
+                dict(ALPHA=0.5, K_MIN=0.065, K_MAX=0.4),
+                dict(ALPHA=0.4, B_TABLE="0:0,1:0.1"),
+                dict(ALPHA=0, LEAD_TIME=0),
+                dict(ALPHA=0.5, BALANCE=1),
             ):
                 with (
                     self.subTest(active=active, args=args),
@@ -122,58 +182,57 @@ class Coefficients(unittest.TestCase):
         before = pa.get_status(0)
         pa.lib.flow_log_position_alloc.return_value = pa.ffi.NULL
         with self.assertRaisesRegex(ValueError, "allocate"):
-            self.send(ENABLE=1, ALPHA=0.462)
+            self.send(ALPHA=0.462)
         pa.drive.stepper.get_trapq.return_value = object()
         with self.assertRaisesRegex(ValueError, "queue"):
-            self.send(ENABLE=1, ALPHA=0.462)
+            self.send(ALPHA=0.462)
         pa.drive.stepper.set_stepper_kinematics.assert_not_called()
         pa.toolhead.flush_step_generation.assert_not_called()
         self.assertEqual(pa.get_status(0), before)
 
     def test_q_min_and_smoothing(self):
         pa = self.pa
-        args = dict(ENABLE=1, ALPHA=0.462, SMOOTH_TIME=0.040)
+        args = dict(ALPHA=0.462, SMOOTH_TIME=0.040)
         msg = self.send(**args, Q_MIN=2.5)
         self.assertIn("q_min=2.5 k_max=0.1848 ", msg)
         self.assertIn("smooth_time=0.04", msg.split())
         self.assertEqual(self.send(**args, Q_MIN=2.5), msg)
         self.assertTrue(pa.get_status(0)["supports_smooth_time"])
-        with self.assertRaisesRegex(ValueError, "Disable"):
-            self.send(ENABLE=1, ALPHA=0.462, Q_MIN=2.5, SMOOTH_TIME=0.025)
+        with self.assertRaisesRegex(ValueError, "ALPHA=0"):
+            self.send(ALPHA=0.462, Q_MIN=2.5, SMOOTH_TIME=0.025)
         self.assertAlmostEqual(pa.get_status(0)["k_max"], 0.1848)
         for value in (1, 0.7):
-            with self.assertRaisesRegex(ValueError, "Disable"):
+            with self.assertRaisesRegex(ValueError, "ALPHA=0"):
                 self.send(**args, Q_MIN=value)
         self.assertEqual(self.send(), msg)
         pa.lib.flow_log_position_alloc.assert_called_once_with(2.4, 0.040, 0.462, 2.5)
-        self.send(ENABLE=0)
+        self.send(ALPHA=0)
         self.assertEqual(pa.get_status(0)["q_min"], 1.0)
         self.assertEqual(pa.get_status(0)["smooth_time"], 0.015)
-        self.assertEqual(pa.get_status(0)["k_max"], 0.462)
+        self.assertEqual(pa.get_status(0)["k_max"], 0)
         self.send(**args)
         pa.lib.flow_log_position_alloc.assert_called_with(2.4, 0.040, 0.462, 1.0)
 
     def test_q_min_config_override(self):
         self.configure(q_min=0.75)
         pa = self.pa
-        self.send(ENABLE=1, ALPHA=0.3)
+        self.send(ALPHA=0.3)
         pa.lib.flow_log_position_alloc.assert_called_with(2.4, 0.015, 0.3, 0.75)
-        self.send(ENABLE=0)
-        self.send(ENABLE=1, ALPHA=0.3, Q_MIN=0.5)
+        self.send(ALPHA=0)
+        self.send(ALPHA=0.3, Q_MIN=0.5)
         self.assertEqual(pa.get_status(0)["k_max"], 0.6)
-        self.send(ENABLE=0)
+        self.send(ALPHA=0)
         self.assertEqual(pa.get_status(0)["q_min"], 0.75)
-        self.assertAlmostEqual(pa.get_status(0)["k_max"], 0.4)
+        self.assertEqual(pa.get_status(0)["k_max"], 0)
         with self.assertRaisesRegex(ValueError, "Non-finite"):
             self.configure(q_min=math.nan)
 
     def test_invalid_q_min(self):
         for value in (None, 0, -0.5, math.inf, math.nan, 1.0e-310):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "Q_MIN"):
-                self.send(ENABLE=1, ALPHA=0.462, Q_MIN=value)
-        for args in ({}, dict(ENABLE=0), dict(ENABLE=1)):
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                self.send(**args, Q_MIN=1.0)
+                self.send(ALPHA=0.462, Q_MIN=value)
+        with self.assertRaisesRegex(ValueError, "ALPHA"):
+            self.send(Q_MIN=1.0)
         self.pa.toolhead.flush_step_generation.assert_not_called()
         self.pa.lib.flow_log_position_alloc.assert_not_called()
 
@@ -183,23 +242,26 @@ class Coefficients(unittest.TestCase):
                 self.subTest(value=value),
                 self.assertRaisesRegex(ValueError, "SMOOTH_TIME"),
             ):
-                self.send(ENABLE=1, ALPHA=0.462, SMOOTH_TIME=value)
-        for args in ({}, dict(ENABLE=0)):
-            with self.assertRaisesRegex(ValueError, "SMOOTH_TIME"):
-                self.send(**args, SMOOTH_TIME=0.02)
+                self.send(ALPHA=0.462, SMOOTH_TIME=value)
+        with self.assertRaisesRegex(ValueError, "ALPHA"):
+            self.send(SMOOTH_TIME=0.02)
         self.pa.toolhead.flush_step_generation.assert_not_called()
         self.assertIn(
-            "smooth_time=0.2", self.send(ENABLE=1, ALPHA=0.462, SMOOTH_TIME=0.2).split()
+            "smooth_time=0.2", self.send(ALPHA=0.462, SMOOTH_TIME=0.2).split()
         )
 
-    def test_invalid_alpha_only(self):
-        for alpha in (None, math.nan, math.inf, -1.0, 0.0):
-            with self.assertRaises(ValueError):
-                self.send(ENABLE=1, ALPHA=alpha)
-        for args in (dict(ENABLE=1), dict(ALPHA=0.462), dict(ENABLE=0, ALPHA=0.462)):
-            with self.assertRaises(ValueError):
-                self.send(**args)
-        self.pa.toolhead.flush_step_generation.assert_not_called()
+    def test_invalid_alpha(self):
+        for active in (False, True):
+            if active:
+                self.send(ALPHA=0.45)
+            before = self.send()
+            self.pa.toolhead.reset_mock()
+            for alpha in (None, math.nan, math.inf, -math.inf, -1.0):
+                with self.assertRaisesRegex(ValueError, "ALPHA"):
+                    self.send(ALPHA=alpha)
+            self.assertEqual(self.send(), before)
+            self.pa.toolhead.flush_step_generation.assert_not_called()
+            self.pa.toolhead.register_lookahead_callback.assert_not_called()
 
 
 class NativeVolume(unittest.TestCase):
@@ -236,7 +298,13 @@ class NativeVolume(unittest.TestCase):
             target = Path(tmp) / build.LIB.name
             build.build(self.chelper, target)
             lib = ctypes.CDLL(str(target))
-            for name in ("flow_log_position_alloc", "flow_transfer", "flow_free"):
+            for name in (
+                "flow_log_position_alloc",
+                "flow_reserve_alpha",
+                "flow_set_alpha",
+                "flow_transfer",
+                "flow_free",
+            ):
                 self.assertIsNotNone(getattr(lib, name))
 
     def test_mismatched_headers_rejected(self):
@@ -249,7 +317,13 @@ class NativeVolume(unittest.TestCase):
                 build.check_headers(folder)
 
     def log_profile(
-        self, phases, chunk=10.0, alpha=0.462, smooth=0.015, q_min=LOG_Q_MIN
+        self,
+        phases,
+        chunk=10.0,
+        alpha=0.462,
+        smooth=0.015,
+        q_min=LOG_Q_MIN,
+        changes=None,
     ):
         probe = self.probe.log_profile
         probe.argtypes = [
@@ -258,19 +332,65 @@ class NativeVolume(unittest.TestCase):
             ctypes.c_double,
             ctypes.c_int,
             np.ctypeslib.ndpointer(np.float64, ndim=2, flags="C_CONTIGUOUS"),
+            np.ctypeslib.ndpointer(np.float64, ndim=1, flags="C_CONTIGUOUS"),
             ctypes.c_int,
             ctypes.c_double,
             np.ctypeslib.ndpointer(np.float64, ndim=1, flags="C_CONTIGUOUS"),
         ]
         probe.restype = ctypes.c_int
         data = np.asarray(phases, dtype=float)
+        values = np.zeros(len(data))
+        for phase, value in (changes or {}).items():
+            values[phase] = value
         size = round((data[:, 0].sum() + smooth) * 8000) + 1
         volume = np.empty(size)
-        result = probe(alpha, q_min, smooth, len(data), data, size, chunk, volume)
+        result = probe(
+            alpha, q_min, smooth, len(data), data, values, size, chunk, volume
+        )
         nominal = sum(dt * (v + 0.5 * dt * a) for dt, v, a, _ in data)
         self.assertEqual(result, 0)
         self.assertAlmostEqual(volume[-1], nominal, places=10)
         return volume
+
+    def test_alpha_change_smoothed_across_moves(self):
+        # A step at constant Q becomes the integral of the triangular kernel.
+        for q in (0.75, 16.0):
+            phases = [(0.025, 0, 0, 0), (0.1, q, 0, 1), (0.1, q, 0, 1)]
+            fixed = self.log_profile(phases, smooth=0.040)
+            changed = self.log_profile(phases, smooth=0.040, changes={2: 0.5})
+            scale = q if q <= 1 else 1 + math.log(q)
+            delta = (0.5 - 0.462) * scale
+            for offset, weight in (
+                (-160, 0),
+                (-80, 0.125),
+                (0, 0.5),
+                (80, 0.875),
+                (160, 1),
+                (400, 1),
+            ):
+                i = 1000 + offset
+                self.assertAlmostEqual(changed[i] - fixed[i], delta * weight)
+
+    def test_many_alpha_changes_in_one_window_and_across_flushes(self):
+        # Compare queued changes with batches that discard obsolete history.
+        phases = [(0.03, 0, 0, 0)] + [(0.005, 8, 0, 1)] * 120
+        changes = {i: (0.5 if i % 2 else 0.4) for i in range(1, len(phases))}
+        baseline = self.log_profile(phases, smooth=0.04, alpha=0.45)
+        changed = self.log_profile(phases, smooth=0.04, changes=changes)
+        # Each half-window spans two full cycles at mean alpha=0.45.
+        np.testing.assert_allclose(
+            changed[400:4800], baseline[400:4800], atol=1e-10, rtol=0
+        )
+        for chunk in (0.0017, 0.017, 0.095):
+            actual = self.log_profile(phases, chunk=chunk, smooth=0.04, changes=changes)
+            np.testing.assert_allclose(actual, changed, atol=1e-10, rtol=0)
+
+    def test_last_alpha_at_same_move_boundary_wins(self):
+        phases = [(0.025, 0, 0, 0), (0.080, 12, 0, 1), (0.080, 12, 0, 1)]
+        expected = self.log_profile(phases, changes={2: 0.3})
+        phases.insert(2, (0.0, 0, 0, 0))
+        actual = self.log_profile(phases, changes={2: 0.8, 3: 0.3})
+        np.testing.assert_array_equal(actual, expected)
 
     def test_log_low_flow(self):
         phases = [

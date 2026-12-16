@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""Install or update NPA on the Klipper host between print jobs."""
+"""Install or update NPA on the Klipper host."""
 
 import argparse
 import configparser
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -18,10 +19,57 @@ ROOT = Path(__file__).resolve().parent
 SOURCES = ("__init__.py", "build.py", "nonlinear_pa.c")
 
 
-def updated_config(klippy, config, original, *, upgrading=False):
-    # Ask the host's Klipper to resolve nested includes and wildcards.
+# Only the command bodies shipped by the previous installer are replaceable.
+OLD_MACROS = {
+    "gcode_macro npa_on": "M400\nSET_NONLINEAR_PA ENABLE=1 {rawparams}",
+    "gcode_macro npa_off": "M400\nSET_NONLINEAR_PA ENABLE=0",
+    "gcode_macro npa_tower": (
+        "M400\nSET_NONLINEAR_PA ENABLE=0\n"
+        "SET_NONLINEAR_PA ENABLE=1 ALPHA={params.ALPHA} Q_MIN=1 SMOOTH_TIME=0.040"
+    ),
+}
+OLD_COMMAND = re.compile(r"(?im)^[ \t]*SET_NONLINEAR_PA[ \t]+[^;#\n]*\bENABLE\s*=")
+
+
+def migrate_macros(data, replacements):
+    # Preserve the surrounding text, including comments and SAVE_CONFIG.
+    lines = data.decode().splitlines(keepends=True)
+    section = None
+    for i, line in enumerate(lines):
+        header = configparser.RawConfigParser.SECTCRE.match(line)
+        if header:
+            section = header["header"].lower()
+        if section not in replacements or line.strip().lower() not in (
+            "gcode:",
+            "gcode=",
+        ):
+            continue
+        old = OLD_MACROS[section].splitlines()
+        body = lines[i + 1 : i + 1 + len(old)]
+        if [row.strip() for row in body] != old:
+            continue
+        newline = "\r\n" if line.endswith("\r\n") else "\n"
+        prefix = body[0][: len(body[0]) - len(body[0].lstrip())]
+        ending = body[-1][len(body[-1].rstrip("\r\n")) :]
+        new = indent(replacements[section], prefix).replace("\n", newline)
+        lines[i + 1 : i + 1 + len(old)] = [new + ending]
+    return "".join(lines).encode()
+
+
+def config_updates(klippy, config, *, upgrading=False):
+    # Use Klipper's own include resolution for both the original and the
+    # proposed configuration. Keep each file's original bytes for rollback.
     reader = runpy.run_path(str(klippy / "configfile.py"))["ConfigFileReader"]()
-    parsed = reader.build_fileconfig_with_includes(original.decode(), str(config))
+    originals, updates = {}, {}
+
+    def read_config(filename):
+        path = Path(filename).resolve(strict=True)
+        if path not in originals:
+            originals[path] = path.read_bytes()
+        return updates.get(path, originals[path]).decode().replace("\r\n", "\n")
+
+    reader.read_config_file = read_config
+    parsed = reader.build_fileconfig_with_includes(read_config(config), str(config))
     sections = {s.lower(): s for s in parsed.sections()}
     additions = []
     if "nonlinear_pa" not in sections:
@@ -29,35 +77,57 @@ def updated_config(klippy, config, original, *, upgrading=False):
     elif not parsed.has_option(sections["nonlinear_pa"], "smooth_time"):
         raise ValueError("Existing [nonlinear_pa] needs smooth_time in seconds")
 
-    macros = (ROOT / "examples/npa_macros.cfg").read_text()
-    expected = reader.build_fileconfig(macros, "npa_macros.cfg")
-    for section in expected.sections():
-        installed = sections.get(section.lower())
-        command = expected.get(section, "gcode")
-        if installed is not None:
-            if parsed.get(installed, "gcode", fallback=None) != command:
-                if upgrading and "nonlinear_pa" in sections:
-                    print(
-                        f"Keeping existing [{installed}] in the printer configuration."
-                    )
+    replacements = {}
+    for filename in ("npa_macros.cfg", "npa_tower.cfg"):
+        macros = (ROOT / "examples" / filename).read_text()
+        expected = reader.build_fileconfig(macros, filename)
+        for section in expected.sections():
+            key = section.lower()
+            installed = sections.get(key)
+            command = expected.get(section, "gcode").strip()
+            if installed is None:
+                if filename == "npa_tower.cfg":
                     continue
-                raise ValueError(
-                    f"Existing [{installed}] differs. Keeping it unchanged."
+                description = expected.get(section, "description")
+                body = indent(command, "    ")
+                additions.append(
+                    f"[{section}]\ndescription: {description}\ngcode:\n{body}"
                 )
-        else:
-            description = expected.get(section, "description")
-            body = indent(command.strip(), "    ")
-            additions.append(f"[{section}]\ndescription: {description}\ngcode:\n{body}")
+                continue
+            current = parsed.get(installed, "gcode", fallback="").strip()
+            if current == OLD_MACROS.get(key):
+                replacements[key] = command
+            elif current != command and filename != "npa_tower.cfg":
+                if not (
+                    upgrading and "nonlinear_pa" in sections
+                ) and not OLD_COMMAND.search(current):
+                    raise ValueError(
+                        f"Existing [{installed}] differs. Keeping it unchanged."
+                    )
+                print(f"Keeping existing [{installed}] in the printer configuration.")
 
-    if not additions:
-        return original
-    # Klipper owns the SAVE_CONFIG footer. Preserve all original bytes.
-    prefix = "\n\n".join(additions) + "\n\n"
-    if b"\r\n" in original:
-        prefix = prefix.replace("\n", "\r\n")
-    result = prefix.encode() + original
-    reader.build_fileconfig_with_includes(result.decode(), str(config))
-    return result
+    if replacements:
+        for path, data in originals.items():
+            updated = migrate_macros(data, replacements)
+            if updated != data:
+                updates[path] = updated
+
+    if additions:
+        path = config.resolve(strict=True)
+        prefix = "\n\n".join(additions) + "\n\n"
+        if b"\r\n" in originals[path]:
+            prefix = prefix.replace("\n", "\r\n")
+        updates[path] = prefix.encode() + updates.get(path, originals[path])
+
+    final = reader.build_fileconfig_with_includes(read_config(config), str(config))
+    for section in final.sections():
+        gcode = final.get(section, "gcode", fallback="")
+        if OLD_COMMAND.search(gcode):
+            print(
+                f"WARNING: [{section}] still uses SET_NONLINEAR_PA with ENABLE. "
+                "Remove ENABLE=1 or replace ENABLE=0 with ALPHA=0 before using it."
+            )
+    return [(path, originals[path], data) for path, data in updates.items()]
 
 
 def existing_installation(target, files):
@@ -110,8 +180,7 @@ def install(klipper, config):
     files = {name: ROOT / "nonlinear_pa" / name for name in SOURCES}
     files["LICENSE"] = ROOT / "LICENSE"
     upgrading = existing_installation(target, files)
-    original = config.read_bytes()
-    updated = updated_config(klippy, config, original, upgrading=upgrading)
+    updates = config_updates(klippy, config, upgrading=upgrading)
 
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         stage = Path(tmp) / target.name
@@ -128,23 +197,27 @@ def install(klipper, config):
         # Both renames stay on the extras filesystem. Keep the previous
         # directory available for rollback until the config write succeeds.
         previous = Path(tmp) / "previous"
+        written = []
         try:
             if upgrading:
                 target.rename(previous)
             stage.rename(target)
-            if original != updated:
-                write_config(config, original, updated)
+            for path, original, updated in updates:
+                write_config(path, original, updated)
+                written.append((path, original, updated))
         except BaseException:
             if not stage.exists():
                 target.rename(stage)
             if previous.exists():
                 previous.rename(target)
+            for path, original, updated in reversed(written):
+                write_config(path, updated, original, backup=False)
             raise
     action = "updated" if upgrading else "installed"
     print(f"NPA {action} in {target}. After restarting Klipper, run SET_NONLINEAR_PA.")
 
 
-def write_config(config, original, updated):
+def write_config(config, original, updated, *, backup=True):
     # Follow a printer.cfg symlink without replacing the link itself.
     path = config.resolve(strict=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
@@ -153,11 +226,12 @@ def write_config(config, original, updated):
         shutil.copymode(path, new)
         if path.read_bytes() != original:
             raise ValueError(f"{path} changed during installation. Please retry.")
-        with tempfile.NamedTemporaryFile(
-            dir=path.parent, prefix=path.name + ".npa-", suffix=".bak", delete=False
-        ) as backup:
-            backup.write(original)
-        print(f"Config backup: {backup.name}")
+        if backup:
+            with tempfile.NamedTemporaryFile(
+                dir=path.parent, prefix=path.name + ".npa-", suffix=".bak", delete=False
+            ) as saved:
+                saved.write(original)
+            print(f"Config backup: {saved.name}")
         os.replace(new, path)
 
 
