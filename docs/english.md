@@ -4,59 +4,27 @@
 
 NPA varies the pressure advance coefficient with volumetric flow. It aims to keep a line even as the nozzle slows down, stops and starts moving again. The plugin computes a filament position offset and smooths the corrected position once. Klipper's original extruder kinematics are restored when NPA is disabled.
 
-**Experimental.** The plugin uses private Klipper structures. It does not impose speed or acceleration limits on the compensated extruder motion. Check the drive requirements of your toolpath before printing. The measurements below come from experiments with PLA Matte at 180 °C.
-
 ## Quickstart
 
-### 1. Build and install the plugin
-
-Open Bash on the Klipper host between print jobs. You need Python 3 and a GNU C11 compiler. Clone the repository or extract the archive from **Code → Download ZIP**. Change into the directory containing `LICENSE` and `nonlinear_pa`.
-
-Set `K` to the `klippy` directory used by your printer. These commands build the library on the host and install the plugin in `klippy/extras/nonlinear_pa`.
+**Wait until the printer is idle.** Connect to the Klipper host over SSH. Paste this entire line into the Bash terminal and press Enter. The printer's G-code console cannot run shell commands.
 
 ~~~sh
-K="$HOME/klipper/klippy"
-P="$K/extras/nonlinear_pa"
-python3 nonlinear_pa/build.py --klippy "$K" &&
-  mkdir "$P" &&
-  cp LICENSE nonlinear_pa/{__init__.py,build.py,nonlinear_pa.c,nonlinear_pa.so} "$P/"
+(set -o pipefail && d=$(mktemp -d) && cd "$d" && curl -fsSL https://api.github.com/repositories/1499173311/tarball/main | tar -xz --strip-components=1 && python3 install.py) && sudo systemctl restart klipper
 ~~~
 
-If the plugin directory already exists, `mkdir` stops the copy. If the build reports `Check nonlinear_pa ABI`, check the path in `K` and the compatibility of the Klipper headers. Keep the checksum checks enabled.
+The command downloads the project from GitHub. The [installer](../install.py) builds NPA in `~/klipper`, backs up `~/printer_data/config/printer.cfg` before editing it and adds the plugin section and macros. After success the command restarts the `klipper` service. For other paths or service names, see [manual installation](#manual-installation).
 
-### 2. Configure Klipper
-
-Add one section to `printer.cfg`. The `smooth_time` entry is required. This example uses a 40 ms window.
-
-~~~ini
-[nonlinear_pa]
-extruder: extruder
-q_min: 1.0
-smooth_time: 0.040
-~~~
-
-Restart the Klipper service. For a systemd service named `klipper`, run `sudo systemctl restart klipper` on the host. In the printer console, run `SET_NONLINEAR_PA`. The reply `model=log enabled=0` confirms that the module loaded and stock PA is still active.
-
-### 3. Enable NPA
-
-Run these commands in the printer console or in your start G-code before the first printed line. Replace `0.462` with [your calibrated α](#calibration-tower) in mm³.
+**In the printer console**, run `SET_NONLINEAR_PA`. The response `model=log enabled=0` confirms the plugin loaded. To enable NPA, add the following line to your start G-code with [your calibrated ALPHA](#calibration-tower). The example uses PLA Matte.
 
 ~~~gcode
-M400
-SET_NONLINEAR_PA ENABLE=1 ALPHA=0.462
-SET_NONLINEAR_PA
+NPA_ON ALPHA=0.462
 ~~~
 
-The last command reports status. Check for `enabled=1`. At the end of the print, restore the current stock PA settings.
-
-~~~gcode
-M400
-SET_NONLINEAR_PA ENABLE=0
-~~~
+Use `NPA_OFF` in your end G-code to restore stock PA.
 
 ## Controls
 
-`SET_NONLINEAR_PA` without arguments reports the current settings. To change them, run `M400` and `SET_NONLINEAR_PA ENABLE=0` before enabling NPA with new values. The commands leave `printer.cfg` unchanged. NPA starts disabled after a restart.
+`SET_NONLINEAR_PA` without arguments reports the current settings. Check for `enabled=1` after enabling NPA. Without macros, use `M400` followed by `SET_NONLINEAR_PA ENABLE=1 ALPHA=0.462`. Before changing settings, run `M400` and `SET_NONLINEAR_PA ENABLE=0`. The commands leave `printer.cfg` unchanged. NPA starts disabled after a restart.
 
 | Parameter | Value and units | If omitted |
 |---|---|---|
@@ -66,7 +34,7 @@ SET_NONLINEAR_PA ENABLE=0
 
 ### NPA_ON and NPA_OFF macros
 
-For shorter commands, copy [npa_macros.cfg](../examples/npa_macros.cfg) next to `printer.cfg`, add `[include npa_macros.cfg]` to `printer.cfg` and run `RESTART` in the printer console. Both macros include `M400`.
+Both [macros](../examples/npa_macros.cfg) are installed automatically and include `M400`.
 
 | When | Command | Result |
 |---|---|---|
@@ -76,6 +44,8 @@ For shorter commands, copy [npa_macros.cfg](../examples/npa_macros.cfg) next to 
 You can override the settings for one print with `NPA_ON ALPHA=0.462 Q_MIN=1 SMOOTH_TIME=0.040`. Call `NPA_OFF` before changing settings. The [calibration tower](#calibration-tower) uses the separate `NPA_TOWER` macro.
 
 ## Try the calibration without a printer
+
+**Experimental.** The plugin uses private Klipper structures. It does not impose speed or acceleration limits on the compensated extruder motion. Check the drive requirements of your toolpath before printing. The measurements below come from experiments with PLA Matte at 180 °C.
 
 From the repository root, run these commands with Python 3.10 or later. They only use the standard library.
 
@@ -160,11 +130,42 @@ Fit this signed volume against $\ln(Q/Q_r)$ with a free intercept. The slope is 
 6. Vary `Q_MIN` on slow segments, ramps and full stops. It sets $K_{\max}=\alpha/Q_0$ and cancels out of the relative volume fit above the threshold. Compare smoothing windows on short segments and retracts. Recheck combinations of the best settings with paired passes on the same toolpath. Use the same CSV format to rank all measured triples.
 7. Validate on a new print with corners, seams, another flow rate and a stock PA control. Compare plateau thickness as well as local deviations. The example sweep alone cannot establish optimal threshold and smoothing values.
 
+## Manual installation
+
+### Build and copy
+
+Open Bash on the Klipper host between print jobs. You need Python 3 and a GNU C11 compiler. Clone the repository or extract the archive from **Code → Download ZIP**. Change into the directory containing `LICENSE` and `nonlinear_pa`.
+
+Set `K` to the `klippy` directory used by your printer. These commands build the library on the host and install the plugin in `klippy/extras/nonlinear_pa`.
+
+~~~sh
+K="$HOME/klipper/klippy"
+P="$K/extras/nonlinear_pa"
+python3 nonlinear_pa/build.py --klippy "$K" &&
+  mkdir "$P" &&
+  cp LICENSE nonlinear_pa/{__init__.py,build.py,nonlinear_pa.c,nonlinear_pa.so} "$P/"
+~~~
+
+If the plugin directory already exists, `mkdir` stops the copy. If the build reports `Check nonlinear_pa ABI`, check the path in `K` and the compatibility of the Klipper headers. Keep the checksum checks enabled.
+
+### Configuration
+
+Add one section to `printer.cfg`. The `smooth_time` entry is required. This example uses a 40 ms window.
+
+~~~ini
+[nonlinear_pa]
+extruder: extruder
+q_min: 1.0
+smooth_time: 0.040
+~~~
+
+To use `NPA_ON` and `NPA_OFF`, copy [npa_macros.cfg](../examples/npa_macros.cfg) next to `printer.cfg` and add `[include npa_macros.cfg]`. Restart the Klipper service. For a systemd service named `klipper`, run `sudo systemctl restart klipper` on the host. In the printer console, run `SET_NONLINEAR_PA`. The reply `model=log enabled=0` confirms that the module loaded and stock PA is still active.
+
 ## Updating and removing the plugin
 
 Before updating, back up the existing plugin directory outside `extras`, rebuild the library on the host and replace the files together. Restart the Klipper service and check the status.
 
-To uninstall, disable NPA, remove its G-code commands, the `[nonlinear_pa]` section and any macro includes. Restart Klipper and remove the plugin directory from `extras`.
+To uninstall, disable NPA and remove its G-code commands. Remove the `[nonlinear_pa]`, `[gcode_macro NPA_ON]` and `[gcode_macro NPA_OFF]` sections and any NPA macro includes from `printer.cfg`. Restart Klipper and remove the plugin directory from `extras`.
 
 ## Development
 
