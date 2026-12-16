@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+.ruff_cache/
+.pytest_cache/
+.DS_Store
+/klipper/
