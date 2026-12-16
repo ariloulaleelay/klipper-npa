@@ -1,6 +1,6 @@
 # NPA · Nonlinear Pressure Advance for Klipper
 
-[Русский](../README.md) · [Quickstart](#quickstart) · [Macros](#npa_on-and-npa_off-macros) · [Plugin](../nonlinear_pa) · [Offline calibration](../calibrate.py) · [Tests](../tests)
+[Русский](../README.md) · [Quickstart](#quickstart) · [Updating](#updating) · [Macros](#npa_on-and-npa_off-macros) · [Plugin](../nonlinear_pa) · [Offline calibration](../calibrate.py) · [Tests](../tests)
 
 NPA varies the pressure advance coefficient with volumetric flow. It aims to keep a line even as the nozzle slows down, stops and starts moving again. The plugin computes a filament position offset and smooths the corrected position once. Klipper's original extruder kinematics are restored when NPA is disabled.
 
@@ -35,6 +35,26 @@ NPA_ON ALPHA=0.462
 ~~~
 
 Use `NPA_OFF` in your end G-code to restore stock PA.
+
+## Updating
+
+Wait until the printer is idle and connect to the Klipper host over SSH. If you cloned NPA into a different folder, use that path in the first command.
+
+~~~sh
+cd ~/klipper-npa
+git pull
+python3 install.py
+~~~
+
+Once you see `NPA updated`, restart Klipper.
+
+~~~sh
+sudo systemctl restart klipper
+~~~
+
+Run `SET_NONLINEAR_PA` in the printer console. Expect `enabled=0` after the restart.
+
+The installer rebuilds the library and preserves your settings and macros. When the source files change, it saves the previous plugin under `~/klipper-npa-backups/` and prints the exact path. If the build fails, the previous installation stays in place.
 
 ## Controls
 
@@ -175,9 +195,7 @@ smooth_time: 0.040
 
 To use `NPA_ON` and `NPA_OFF`, copy [npa_macros.cfg](../examples/npa_macros.cfg) next to `printer.cfg` and add `[include npa_macros.cfg]`. Restart the Klipper service. For a systemd service named `klipper`, run `sudo systemctl restart klipper` on the host. In the printer console, run `SET_NONLINEAR_PA`. The reply `model=log enabled=0` confirms that the module loaded and stock PA is still active.
 
-## Updating and removing the plugin
-
-Before updating, back up the existing plugin directory outside `extras`, rebuild the library on the host and replace the files together. Restart the Klipper service and check the status.
+## Uninstalling
 
 To uninstall, disable NPA and remove its G-code commands. Remove the `[nonlinear_pa]`, `[gcode_macro NPA_ON]` and `[gcode_macro NPA_OFF]` sections and any NPA macro includes from `printer.cfg`. Restart Klipper and remove the plugin directory from `extras`.
 

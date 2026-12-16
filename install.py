@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Install NPA and its print macros on the Klipper host between print jobs."""
+"""Install or update NPA on the Klipper host between print jobs."""
 
 import argparse
 import configparser
@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 from textwrap import indent
+from time import strftime
 
 from nonlinear_pa import build
 
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parent
 SOURCES = ("__init__.py", "build.py", "nonlinear_pa.c")
 
 
-def updated_config(klippy, config, original):
+def updated_config(klippy, config, original, *, upgrading=False):
     # Ask the host's Klipper to resolve nested includes and wildcards.
     reader = runpy.run_path(str(klippy / "configfile.py"))["ConfigFileReader"]()
     parsed = reader.build_fileconfig_with_includes(original.decode(), str(config))
@@ -35,6 +36,11 @@ def updated_config(klippy, config, original):
         command = expected.get(section, "gcode")
         if installed is not None:
             if parsed.get(installed, "gcode", fallback=None) != command:
+                if upgrading and "nonlinear_pa" in sections:
+                    print(
+                        f"Keeping existing [{installed}] in the printer configuration."
+                    )
+                    continue
                 raise ValueError(
                     f"Existing [{installed}] differs. Keeping it unchanged."
                 )
@@ -54,32 +60,58 @@ def updated_config(klippy, config, original):
     return result
 
 
-def install(klipper, config):
-    klippy = klipper.expanduser() / "klippy"
-    target = klippy / "extras/nonlinear_pa"
-    config = config.expanduser().absolute()
-    if not (klippy / "extras").is_dir():
-        raise ValueError(f"Missing Klipper directory: {klippy}/extras")
-    original = config.read_bytes()
-    updated = updated_config(klippy, config, original)
-    files = {name: ROOT / "nonlinear_pa" / name for name in SOURCES}
-    files["LICENSE"] = ROOT / "LICENSE"
-    if target.is_symlink() or (target.parent / "nonlinear_pa.py").exists():
+def existing_installation(target, files):
+    module = target.with_suffix(".py")
+    if target.is_symlink() or module.is_symlink() or module.exists():
         raise ValueError(
             "Existing nonlinear_pa link or module. Use manual installation."
         )
-    exists = target.exists()
-    if exists and not (
-        (target / build.LIB.name).is_file()
-        and all(
-            (target / name).is_file()
-            and (target / name).read_bytes() == src.read_bytes()
-            for name, src in files.items()
-        )
+    if not target.exists():
+        return False
+    expected = set(files) | {build.LIB.name}
+    if not target.is_dir() or any(
+        (target / name).is_symlink() or not (target / name).is_file()
+        for name in expected
     ):
         raise ValueError(
-            f"Different or incomplete plugin in {target}. Back it up before updating."
+            f"Different or incomplete plugin in {target}. Check it before updating."
         )
+    cache = target / "__pycache__"
+    if cache.is_dir() and not cache.is_symlink():
+        expected.add(cache.name)
+    unexpected = {p.name for p in target.iterdir()} - expected
+    if unexpected:
+        raise ValueError(
+            f"Unexpected files in {target}: {', '.join(sorted(unexpected))}"
+        )
+    return True
+
+
+def backup_if_changed(target, stage, files, backups):
+    # Compiler output alone can vary between identical builds.
+    if all(
+        (target / name).read_bytes() == (stage / name).read_bytes() for name in files
+    ):
+        return
+    backups.mkdir(mode=0o700, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(dir=backups, prefix=strftime("%Y%m%d-%H%M%S-")))
+    backup = folder / target.name
+    shutil.copytree(target, backup, symlinks=True)
+    print(f"Plugin backup: {backup}")
+
+
+def install(klipper, config):
+    klipper = klipper.expanduser().absolute()
+    klippy = klipper / "klippy"
+    target = klippy / "extras/nonlinear_pa"
+    config = config.expanduser().absolute()
+    if not target.parent.is_dir():
+        raise ValueError(f"Missing Klipper directory: {target.parent}")
+    files = {name: ROOT / "nonlinear_pa" / name for name in SOURCES}
+    files["LICENSE"] = ROOT / "LICENSE"
+    upgrading = existing_installation(target, files)
+    original = config.read_bytes()
+    updated = updated_config(klippy, config, original, upgrading=upgrading)
 
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         stage = Path(tmp) / target.name
@@ -87,16 +119,29 @@ def install(klipper, config):
         for name, src in files.items():
             shutil.copyfile(src, stage / name)
         build.build(klippy / "chelper", stage / build.LIB.name)
-        if not exists:
+
+        if upgrading:
+            backup_if_changed(
+                target, stage, files, klipper.parent / "klipper-npa-backups"
+            )
+
+        # Both renames stay on the extras filesystem. Keep the previous
+        # directory available for rollback until the config write succeeds.
+        previous = Path(tmp) / "previous"
+        try:
+            if upgrading:
+                target.rename(previous)
             stage.rename(target)
-        if original != updated:
-            try:
+            if original != updated:
                 write_config(config, original, updated)
-            except Exception:
-                if not exists:
-                    target.rename(stage)
-                raise
-    print(f"NPA installed in {target}. After restarting Klipper, run SET_NONLINEAR_PA.")
+        except BaseException:
+            if not stage.exists():
+                target.rename(stage)
+            if previous.exists():
+                previous.rename(target)
+            raise
+    action = "updated" if upgrading else "installed"
+    print(f"NPA {action} in {target}. After restarting Klipper, run SET_NONLINEAR_PA.")
 
 
 def write_config(config, original, updated):
