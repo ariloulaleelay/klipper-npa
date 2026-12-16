@@ -6,15 +6,29 @@ NPA меняет опережение экструдера в зависимос
 
 ## Quickstart
 
-**Когда принтер не печатает**, подключитесь к хосту Klipper по SSH. Скопируйте всю строку в терминал Bash и нажмите Enter. В консоли G-кода эта команда не работает.
+Дождитесь окончания печати. Подключитесь по SSH к хосту Klipper и выполните три команды.
 
 ~~~sh
-(set -o pipefail && d=$(mktemp -d) && cd "$d" && curl -fsSL https://api.github.com/repositories/1499173311/tarball/main | tar -xz --strip-components=1 && python3 install.py) && sudo systemctl restart klipper
+git clone https://github.com/ariloulaleelay/klipper-npa.git
+cd klipper-npa
+python3 install.py
 ~~~
 
-Команда скачает этот проект с GitHub и запустит [установщик](install.py). Он соберёт NPA для `~/klipper`, сохранит резервную копию `~/printer_data/config/printer.cfg` перед изменением и добавит настройки и макросы. После успешной установки `sudo` перезапустит службу `klipper`. Если пути или имя службы другие, см. [ручную установку](#ручная-установка).
+[Установщик](install.py) соберёт плагин для `~/klipper` и добавит настройки и макросы в `~/printer_data/config/printer.cfg`. Перед изменением файла он сохранит резервную копию. Если у вас другие пути, см. [ручную установку](#ручная-установка).
 
-**В консоли принтера** выполните `SET_NONLINEAR_PA`. Ответ `model=log enabled=0` означает, что плагин загрузился. Для включения добавьте в стартовый G-код строку со [своим значением ALPHA](docs/calibration.md#калибровочная-башня). Ниже приведён пример для PLA Matte.
+Когда увидите `NPA installed`, перезапустите Klipper в том же терминале.
+
+~~~sh
+sudo systemctl restart klipper
+~~~
+
+**В консоли принтера** проверьте, что плагин загрузился.
+
+~~~gcode
+SET_NONLINEAR_PA
+~~~
+
+Ответ `model=log enabled=0` означает, что NPA готов к работе. Для включения добавьте в стартовый G-код строку со [своим значением ALPHA](docs/calibration.md#калибровочная-башня). Пример для PLA Matte приведён ниже.
 
 ~~~gcode
 NPA_ON ALPHA=0.462

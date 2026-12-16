@@ -6,15 +6,29 @@ NPA varies the pressure advance coefficient with volumetric flow. It aims to kee
 
 ## Quickstart
 
-**Wait until the printer is idle.** Connect to the Klipper host over SSH. Paste this entire line into the Bash terminal and press Enter. The printer's G-code console cannot run shell commands.
+Wait until the printer is idle. Connect to the Klipper host over SSH and run these three commands.
 
 ~~~sh
-(set -o pipefail && d=$(mktemp -d) && cd "$d" && curl -fsSL https://api.github.com/repositories/1499173311/tarball/main | tar -xz --strip-components=1 && python3 install.py) && sudo systemctl restart klipper
+git clone https://github.com/ariloulaleelay/klipper-npa.git
+cd klipper-npa
+python3 install.py
 ~~~
 
-The command downloads the project from GitHub. The [installer](../install.py) builds NPA in `~/klipper`, backs up `~/printer_data/config/printer.cfg` before editing it and adds the plugin section and macros. After success the command restarts the `klipper` service. For other paths or service names, see [manual installation](#manual-installation).
+The [installer](../install.py) builds NPA for `~/klipper` and adds settings and macros to `~/printer_data/config/printer.cfg`. It backs up the file before editing it. For other paths, see [manual installation](#manual-installation).
 
-**In the printer console**, run `SET_NONLINEAR_PA`. The response `model=log enabled=0` confirms the plugin loaded. To enable NPA, add the following line to your start G-code with [your calibrated ALPHA](#calibration-tower). The example uses PLA Matte.
+When you see `NPA installed`, restart Klipper in the same terminal.
+
+~~~sh
+sudo systemctl restart klipper
+~~~
+
+**In the printer console**, check that the plugin loaded.
+
+~~~gcode
+SET_NONLINEAR_PA
+~~~
+
+The reply `model=log enabled=0` means NPA is ready. To enable it, add the following line to your start G-code with [your calibrated ALPHA](#calibration-tower). The example uses PLA Matte.
 
 ~~~gcode
 NPA_ON ALPHA=0.462
