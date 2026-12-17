@@ -97,8 +97,6 @@ smooth_time: 0.040
 
 ## Разработка
 
-[Методика измерений](measurements.md)
-
 Тесты запускаются из корня проекта в отдельном окружении. Для сравнения с эталонной кинематикой укажите корень совместимой копии Klipper. Проверки компилируют временные библиотеки и не подключаются к принтеру.
 
 ~~~sh
@@ -107,5 +105,3 @@ python3 -m venv .venv
 python -m pip install numpy scipy
 KLIPPER_DIR="$HOME/klipper" python -m unittest discover -s tests -v
 ~~~
-
-Для проверки одной калибровки достаточно `python3 -m unittest discover -s tests -p test_calibrate.py`. Чтобы перестроить иллюстрации, установите `matplotlib` и запустите `python3 -m examples.plot`.

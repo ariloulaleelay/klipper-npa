@@ -106,13 +106,15 @@ $$
 \Delta B(Q)=B(Q)-B(Q_r)=\int_{t(Q)}^{t(Q_r)} Q(t)\,dt.
 $$
 
+The [V59 flow profile](experiment/v59-discharge.csv) contains one sample per millisecond. We found each crossing time by linear interpolation between adjacent samples. We integrated by the trapezoidal rule, including the partial intervals at both ends.
+
 The flow rate fell from 18 to 2.5 mm³/s in 168 ms. Over this interval, stored volume was nearly linear in the logarithm of the flow rate. To test the model $B=\alpha\ln Q$, we expressed flow relative to $Q_r$ and allowed a free intercept $\beta$.
 
 $$
 \Delta B(Q)\simeq\beta+\alpha\ln\!\left(\frac{Q}{Q_r}\right).
 $$
 
-We sampled 208 levels evenly spaced in $\ln Q$ along a single decay curve. A least-squares fit gave **α = 0.462 mm³** and β = −0.0065 mm³, with a root mean square error of 0.007 mm³. Across ten ways of processing the same photograph, α ranged from 0.449 to 0.490 mm³.
+For a single decay curve, we defined 401 flow levels from 0.4 to 18 mm³/s, evenly spaced in $\ln Q$. We kept the 208 levels at or above 2.5 mm³/s for the fit. A least-squares fit gave **α = 0.462 mm³** and β = −0.0065 mm³, with a root mean square error of 0.007 mm³. Across ten ways of processing the same photograph, α ranged from 0.449 to 0.490 mm³.
 
 ![Stored volume as a function of flow rate and the volume released over five successive halvings of the flow rate](experiment/logarithm.en.png)
 
@@ -146,7 +148,7 @@ $$
 B(Q)=\int_0^Q K_{\mathrm{NPA}}(q)\,dq, \qquad E_{\mathrm{NPA}}=E+\frac{B(Q_\ast)}{A}.
 $$
 
-Above the threshold, $B(Q)=\alpha[1+\ln(Q/Q_{\min})]$. Below it, stored volume falls linearly to zero at a stop. We chose $Q_{\min}=1$ mm³/s as a parameter of the algorithm for the print test. The fit to V59 covered only 2.5 to 18 mm³/s.
+Above the threshold, $B(Q)=\alpha[1+\ln(Q/Q_{\min})]$. Below it, stored volume falls linearly to zero at a stop. Over the V59 fit range (2.5–18 mm³/s), any threshold below 2.5 mm³/s gives the same difference $B(Q)-B(Q_r)$. We therefore cannot determine $Q_{\min}$ from this part of the curve. We chose $Q_{\min}=1$ mm³/s for the print test.
 
 ## Stopping and accelerating again (V64)
 
@@ -156,7 +158,9 @@ We printed three bands, each 10 mm high (50 layers), with the same trajectory an
 
 During the dwell, plastic can accumulate at a single point, so the photograph cannot resolve instantaneous flow there. We compared the thickness of the finished wall. We averaged intensity over the central 5 mm of each band, smoothed it along the print direction with $\sigma=0.12$ mm and converted it to thickness using the 0.24 and 0.72 mm references.
 
-The stop is at zero on the plots. Away from the stop, the three bands differed slightly in thickness. To define a baseline for each band, we drew a straight line through the median thicknesses in two intervals, −40 to −30 mm and +30 to +40 mm. Positive deviations indicate a bulge and negative deviations indicate thinning.
+The stop is at zero on the plots. Away from the stop, the three bands differed slightly in thickness. For each band, we found the median thickness in two intervals, −40 to −30 mm and +30 to +40 mm. We placed these values at the interval midpoints (−35 and +35 mm) and drew a straight line through them to define the baseline. Positive deviations indicate a bulge and negative deviations indicate thinning.
+
+To calculate the root mean square (RMS) deviation over ±10 mm, we integrated the squared deviation using the trapezoidal rule with a 0.1 mm step, divided by the interval length (20 mm) and took the square root.
 
 ![Backlit V64 wall and thickness profiles with PA off, stock PA and nonlinear PA](experiment/v64.en.png)
 
@@ -170,7 +174,7 @@ The stop is at zero on the plots. Away from the stop, the three bands differed s
 | Stock PA | +143 | −179 | 64.3 |
 | Nonlinear PA | +146 | −46 | 27.3 |
 
-With PA off, wall thickness exceeded 0.72 mm over a distance of about 1.9 mm. The horizontal dashed lines mark the measurement limit. The table gives lower bounds for the peak and root mean square (RMS) deviation in that band.
+With PA off, wall thickness exceeded the upper measurement limit of 0.72 mm over a distance of about 1.9 mm. The horizontal dashed lines mark this limit. We used 0.72 mm at those points, so the table gives lower bounds for the peak and RMS deviation in that band.
 
 The clearest difference between the two PA modes appeared **immediately after the stop**. With stock PA, thickness dropped to 0.296 mm at 0.9 mm past the stop. With NPA, the minimum was 0.415 mm at 0.8 mm past the stop. The depth of the dip relative to the baseline fell by nearly a factor of four. Both modes left a central bulge. The 3 µm difference between their peaks changed sign when we varied image smoothing.
 
@@ -179,7 +183,7 @@ The clearest difference between the two PA modes appeared **immediately after th
 1. On all four V58 bands, plastic continued to flow for at least 1.50 s after feed cutoff. Slowing the toolhead let us follow the decay down to 0.5 mm³/s on every band.
 2. With the same commands throughout V59, the nozzle discharged less material early in the decay and more late in the decay as the print progressed. Heater block temperature alone was insufficient to assess repeatability.
 3. On the upper band of V59, a logarithmic expression with **α = 0.462 mm³** could replace the lookup table for $B(Q)$ between 2.5 and 18 mm³/s. As flow fell from 2 to 1 mm³/s, the measured volume was more than twice the model prediction.
-4. On V64, the RMS thickness deviation over ±10 mm was **58% lower** with nonlinear PA than with stock PA at $K=0.080$ s. Across 16 ways of processing the same photograph, the reduction ranged from 51% to 61%. Each mode occupied a different height on the wall, so the contributions of warm-up and print height remain uncertain.
+4. On V64, the RMS thickness deviation over ±10 mm was **58% lower** with nonlinear PA than with stock PA at $K=0.080$ s. Across 15 ways of estimating thickness from the same photograph, the reduction ranged from 51% to 61%. Each mode occupied a different height on the wall, so the contributions of warm-up and print height remain uncertain.
 
 ## Further experiments
 
@@ -188,5 +192,3 @@ The clearest difference between the two PA modes appeared **immediately after th
 - **Is stored volume the same on rising and falling flow?** Measure the extra volume $\int(U-Q)\,dt$ as flow rises from 8 to 16 mm³/s. If stored volume depends only on flow rate, the extra volume should match the volume released during the reverse transition.
 - **Does the V64 result repeat?** Rotate the order of the three modes across several walls so that each mode occupies each height. Compare NPA with several stock $K$ settings using the same smoothing window.
 - **How well does compensation work at corners and seams?** Compare stock and nonlinear PA at a 90° turn and when printing resumes after a travel move. Measure the bulge at the corner and the thinning after the restart.
-
-[Measured V59 profile](../examples/discharge.csv) · [Fitting α and comparing PA modes](measurements.en.md)

@@ -97,6 +97,4 @@ Remove NPA commands from your G-code. Remove the `[nonlinear_pa]` section and an
 
 ## Development
 
-[Measurement methods](docs/measurements.en.md)
-
 With NumPy and SciPy installed, run `KLIPPER_DIR="$HOME/klipper" python3 -m unittest discover -s tests -v`. Tests compile temporary libraries using a local Klipper checkout and never connect to a printer.
