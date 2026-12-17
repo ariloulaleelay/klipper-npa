@@ -1,6 +1,6 @@
 # NPA · Nonlinear Pressure Advance for Klipper
 
-[Русский](docs/russian.md) · [Quickstart](#quickstart) · [Controls](#controls) · [Calibration](#calibration-tower) · [Model](docs/measurements.en.md#how-the-calculation-works) · [Experiment](docs/experiment.en.md)
+[Русский](docs/README.RU.md) · [Quickstart](#quickstart) · [Controls](#controls) · [Calibration](#calibration-tower) · [Model](docs/measurements.en.md#how-the-calculation-works) · [Experiment](docs/experiment.en.md)
 
 NPA adjusts pressure advance based on volumetric flow. It feeds extra filament during acceleration and pulls it back during deceleration. The plugin does not limit extruder speed or acceleration after compensation.
 
