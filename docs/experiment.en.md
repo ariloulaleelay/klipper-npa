@@ -140,7 +140,7 @@ $$
 K_{\mathrm{NPA}}(Q)=\frac{\alpha}{\max(Q,Q_{\min})}, \qquad U_{\mathrm{NPA}}=Q_\ast+\frac{\alpha}{\max(Q_\ast,Q_{\min})}\frac{dQ_\ast}{dt}.
 $$
 
-The [Klipper plugin](measurements.en.md#how-the-calculation-works) applies the correction directly to the filament position $E$. We integrate the slope starting at zero flow and divide the resulting volume by the filament cross-sectional area $A$.
+The Klipper plugin applies the correction directly to the filament position $E$. We integrate the slope starting at zero flow and divide the resulting volume by the filament cross-sectional area $A$.
 
 $$
 B(Q)=\int_0^Q K_{\mathrm{NPA}}(q)\,dq, \qquad E_{\mathrm{NPA}}=E+\frac{B(Q_\ast)}{A}.

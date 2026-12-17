@@ -1,25 +1,6 @@
-# NPA model and measurement methods
+# NPA measurement methods
 
-[Installation](../README.md#quickstart) · [Calibration tower](../README.md#calibration-tower)
-
-## How the calculation works
-
-Let $E(t)$ be the nominal filament position, $A$ the filament cross section, $Q=A\dot E$ the nominal printing flow and $Q_0$ the low-flow threshold. The local PA coefficient is the derivative of stored volume with respect to flow. Integrating it gives the volume correction.
-
-$$
-K(Q)=\frac{\alpha}{\max(Q,Q_0)},\qquad
-B(Q)=\int_0^Q K(q)\,dq=
-\begin{cases}
-\alpha Q/Q_0, & 0\le Q\le Q_0,\\
-\alpha[1+\ln(Q/Q_0)], & Q>Q_0.
-\end{cases}
-$$
-
-The native callback adds $B/A$ to the nominal filament position on PA-eligible printing moves. Travel, retraction and priming retain their nominal positions before smoothing. A single triangular kernel $(h-|u|)/h^2$ over $|u|\le h$ smooths the entire position signal. The half-width $h$ is half of `SMOOTH_TIME`.
-
-For α = 0.462 mm³ and $Q_0=1$ mm³/s at 16 mm³/s, the local coefficient is 0.028875 s and the volume offset is 1.743 mm³. This is 0.725 mm of 1.75 mm filament before smoothing.
-
-When you change a positive `ALPHA` to another positive value, the status immediately shows the new setting. Each move uses the coefficient scheduled for its start time. If the smoothing window spans a change, the plugin integrates both sides with their respective coefficients. At constant flow, a 40 ms window spreads the transition over 20 ms on each side of the boundary.
+[Installation](../README.md#quickstart) · [Calibration tower](../README.md#calibration-tower) · [Experiment](experiment.en.md)
 
 ## Fit the initial slope
 
