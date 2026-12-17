@@ -1,6 +1,6 @@
 # NPA model and measurement methods
 
-[Installation](english.md#quickstart) · [Calibration tower](english.md#calibration-tower)
+[Installation](../README.md#quickstart) · [Calibration tower](../README.md#calibration-tower)
 
 ## How the calculation works
 

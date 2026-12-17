@@ -1,6 +1,6 @@
 # From free discharge of PLA to nonlinear pressure advance
 
-[Русский](experiment.md) · [NPA for Klipper](english.md)
+[Русский](experiment.md) · [NPA for Klipper](../README.md)
 
 We wanted to tune pressure advance (PA) more precisely so that a printed line would keep its width as the toolhead slowed down before a corner and accelerated out of it. Our first idea was a lookup table. For each flow rate, we would record a volume correction in mm³. The difference between two entries would tell us how much extra material to feed or retract when switching between those rates.
 
