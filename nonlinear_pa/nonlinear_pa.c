@@ -11,6 +11,7 @@
 struct log_params {
     double area, half;  // Filament area (mm^2), half the smoothing window (s).
     double alpha, q_min;
+    double low, e0, e1, slope;  // Only for the calibration helix.
 };
 
 struct alpha_change {
@@ -23,6 +24,43 @@ struct log_advance {
     struct alpha_change *changes;
     size_t count, pending, capacity;
 };
+
+// On a constant-pitch helix the nominal filament coordinate is affine in
+// height. Both endpoints are at move boundaries (the two outermost stops).
+// Use the nominal coordinate, never the PA-corrected motor position.
+static inline double
+alpha_at(const struct log_params *p, double e)
+{
+    if (!p->slope || e >= p->e1)
+        return p->alpha;
+    if (e <= p->e0)
+        return p->low;
+    return p->low + (e - p->e0)*p->slope;
+}
+
+int
+flow_init_ramp(struct stepper_kinematics *sk, double low, double e0, double e1)
+{
+    struct log_advance *pa = (struct log_advance *)sk;
+    struct log_params *p = &pa->initial;
+    if (pa->pending || pa->count || p->slope || !(low >= 0. && low < p->alpha)
+        || !isfinite(e0) || !isfinite(e1) || !(e1 > e0))
+        return 0;
+    double slope = (p->alpha - low) / (e1 - e0);
+    if (!isfinite(slope) || slope <= 0.)
+        return 0;
+    p->low = low;
+    p->e0 = e0;
+    p->e1 = e1;
+    p->slope = slope;
+    return 1;
+}
+
+double
+flow_ramp_alpha(struct stepper_kinematics *sk, double e)
+{
+    return alpha_at(&((struct log_advance *)sk)->initial, e);
+}
 
 // Count changes up to and including this move's start. The step solver can
 // query earlier positions after later ones, even within a single flush.
@@ -46,6 +84,8 @@ int
 flow_reserve_alpha(struct stepper_kinematics *sk)
 {
     struct log_advance *pa = (struct log_advance *)sk;
+    if (pa->initial.slope)
+        return 0;
     // Keep the value needed by the left edge of the next smoothing window.
     size_t old = changes_through(pa, sk->last_flush_time - pa->initial.half);
     if (old) {
@@ -91,11 +131,12 @@ flow_set_alpha(struct stepper_kinematics *sk, double time, double alpha)
 
 // B(q) in mm^3 is the integral of alpha / max(q, q_min) from 0 to q.
 static double
-advance_volume(const struct log_params *pa, double q)
+advance_volume(const struct log_params *pa, double q, double e)
 {
+    double alpha = alpha_at(pa, e);
     if (q <= pa->q_min)
-        return (pa->alpha / pa->q_min) * q;
-    return pa->alpha * (1. + log(q / pa->q_min));
+        return (alpha / pa->q_min) * q;
+    return alpha * (1. + log(q / pa->q_min));
 }
 
 static double
@@ -107,8 +148,9 @@ weighted_position(const struct log_params *pa, const struct move *m,
     // Klipper marks printing moves in axes_r.y. Include the nominal
     // position of retracts and primes, but never add B to these moves.
     if (m->axes_r.y) {
+        double e = m->start_pos.x + t*v;
         v += t*m->half_accel;
-        pos += advance_volume(pa, v*pa->area) / pa->area;
+        pos += advance_volume(pa, v*pa->area, e) / pa->area;
     }
     return pos * (pa->half - fabs(t-centre));
 }
@@ -129,10 +171,11 @@ integrate_half(const struct log_params *pa, const struct move *m,
         double end = lo < knee && knee < hi ? knee : hi;
         double mid = (lo+end)*.5, d = (end-lo)*.5;
         double q = (m->start_v + 2.*m->half_accel*mid)*pa->area;
-        int curved = ramp && q > pa->q_min;
-        // Two Gauss points integrate the cubic part exactly. Use four on
-        // logarithmic intervals and keep their endpoint ratio at most 5:3.
-        if (curved) {
+        // Varying alpha during acceleration makes the low-flow integrand
+        // quartic. Use four points there and on logarithmic intervals.
+        int curved = ramp && (q > pa->q_min || pa->slope);
+        if (ramp && q > pa->q_min) {
+            // Keep the endpoint ratio at most 5:3.
             double slope = 2.*fabs(m->half_accel)*pa->area;
             while (slope*d > .25*q && lo < mid && mid < end) {
                 end = mid;
@@ -199,7 +242,9 @@ flow_log_position_alloc(double area, double smooth, double alpha, double q_min)
     struct log_advance *pa = calloc(1, sizeof(*pa));
     if (!pa)
         return NULL;
-    pa->initial = (struct log_params){ area, smooth*.5, alpha, q_min };
+    pa->initial = (struct log_params){
+        .area = area, .half = smooth*.5, .alpha = alpha, .q_min = q_min,
+    };
     pa->sk.active_flags = AF_X;
     pa->sk.calc_position_cb = smoothed_position;
     pa->sk.gen_steps_pre_active = pa->sk.gen_steps_post_active = pa->initial.half;

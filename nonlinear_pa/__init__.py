@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .build import LIB, check_headers
+from .calibration import Calibration
 
 LOG_Q_MIN = 1.0  # mm³/s
 MAX_SMOOTH_TIME = 0.2  # s, full width of the triangular window.
@@ -40,6 +41,8 @@ def _library(ffi):
         """
         struct stepper_kinematics *flow_log_position_alloc(double, double,
                                                            double, double);
+        int flow_init_ramp(struct stepper_kinematics *, double, double, double);
+        double flow_ramp_alpha(struct stepper_kinematics *, double);
         int flow_reserve_alpha(struct stepper_kinematics *);
         int flow_set_alpha(struct stepper_kinematics *, double, double);
         void flow_transfer(struct stepper_kinematics *,
@@ -51,6 +54,8 @@ def _library(ffi):
     lib = ffi.dlopen(str(LIB))
     # Fail on a stale library at connect time, before the first move.
     lib.flow_log_position_alloc
+    lib.flow_init_ramp
+    lib.flow_ramp_alpha
     lib.flow_reserve_alpha
     lib.flow_set_alpha
     lib.flow_transfer
@@ -69,6 +74,7 @@ class FlowAdvance:
         if not all(map(math.isfinite, (self.default_smooth_time, self.default_q_min))):
             raise config.error("Non-finite nonlinear_pa coefficient")
         self.active = None
+        self.ramp_active = False
         self.law = LogAdvance(0.0, self.default_q_min)
         self.smooth_time = self.default_smooth_time
         self.printer.register_event_handler("klippy:connect", self._connect)
@@ -78,6 +84,7 @@ class FlowAdvance:
             desc="Set ALPHA=mm^3 [Q_MIN=mm^3/s] [SMOOTH_TIME=seconds]. "
             "ALPHA=0 restores stock PA. Omit parameters to show status.",
         )
+        self.calibration = Calibration(self)
 
     def _connect(self):
         import chelper
@@ -108,7 +115,7 @@ class FlowAdvance:
             )
         return current
 
-    def _switch(self, law, smooth_time):
+    def _switch(self, law, smooth_time, ramp=None):
         current = self._check_ownership()
         new = self.drive.sk_extruder
         if law.alpha:
@@ -118,13 +125,38 @@ class FlowAdvance:
             if raw == self.ffi.NULL:
                 raise self.printer.command_error("Cannot allocate nonlinear_pa solver")
             new = self.ffi.gc(raw, self.lib.flow_free)
+            if ramp is not None and not self.lib.flow_init_ramp(new, *ramp):
+                raise self.printer.command_error("Invalid NPA calibration ramp")
         self.toolhead.flush_step_generation()
         self.lib.flow_transfer(new, current)
         self.drive.stepper.set_stepper_kinematics(new)
         self.active = new if law.alpha else None
+        self.ramp_active = ramp is not None
         self.law = law
         self.smooth_time = smooth_time
         self.queuing.check_step_generation_scan_windows()
+
+    def start_ramp(self, gcmd):
+        law = LogAdvance.from_command(gcmd)
+        low = gcmd.get_float("ALPHA_MIN")
+        smooth = gcmd.get_float("SMOOTH_TIME")
+        e0, e1 = gcmd.get_float("E0"), gcmd.get_float("E1")
+        if not (
+            0 <= low < law.alpha
+            and 0 < smooth <= MAX_SMOOTH_TIME
+            and 0 < e0 < e1 < math.inf
+        ):
+            raise gcmd.error("Invalid NPA calibration ramp")
+        # Use the nominal end of the last queued move, including any prime
+        # from PRINT_START, regardless of the G-code E origin.
+        e = self.toolhead.get_position()[3]
+        self._switch(law, smooth, (low, e + e0, e + e1))
+
+    def _current_law(self):
+        if not self.ramp_active:
+            return self.law
+        e = self.toolhead.get_position()[3]
+        return LogAdvance(self.lib.flow_ramp_alpha(self.active, e), self.law.q_min)
 
     def _update_alpha(self, law):
         solver = self._check_ownership()
@@ -142,6 +174,7 @@ class FlowAdvance:
         self.law = law
 
     def get_status(self, eventtime):
+        law = self._current_law()
         return dict(
             model="log",
             supports_alpha_only=True,
@@ -149,9 +182,9 @@ class FlowAdvance:
             supports_q_min=True,
             enabled=self.active is not None,
             extruder=self.name,
-            alpha=self.law.alpha,
-            q_min=self.law.q_min,
-            k_max=self.law.k_max,
+            alpha=law.alpha,
+            q_min=law.q_min,
+            k_max=law.k_max,
             smooth_time=self.smooth_time,
         )
 
@@ -174,21 +207,27 @@ class FlowAdvance:
                     )
             elif self.active is None:
                 self._switch(law, smooth)
+            elif self.ramp_active:
+                raise gcmd.error("Cannot change ALPHA during the calibration ramp")
             elif law.q_min != self.law.q_min or smooth != self.smooth_time:
                 raise gcmd.error("Set ALPHA=0 before changing Q_MIN or SMOOTH_TIME")
             elif law.alpha != self.law.alpha:
                 self._update_alpha(law)
+            # A calibration SD file sets ALPHA once per layer. Keep console
+            # queries available without broadcasting hundreds of updates.
+            if (
+                self.calibration.restore
+                and self.printer.lookup_object("virtual_sdcard").is_cmd_from_sd()
+            ):
+                return
 
         info = "nonlinear_pa extruder=%s model=log enabled=%d stock_pa=%.6f" % (
             self.name,
             self.active is not None,
             self.drive.pressure_advance,
         )
-        info += " alpha=%s q_min=%s k_max=%.12g" % (
-            self.law.alpha,
-            self.law.q_min,
-            self.law.k_max,
-        )
+        law = self._current_law()
+        info += " alpha=%s q_min=%s k_max=%.12g" % (law.alpha, law.q_min, law.k_max)
         gcmd.respond_info("%s smooth_time=%s" % (info, self.smooth_time))
 
 

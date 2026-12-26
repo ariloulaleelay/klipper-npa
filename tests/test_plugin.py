@@ -300,6 +300,8 @@ class NativeVolume(unittest.TestCase):
             lib = ctypes.CDLL(str(target))
             for name in (
                 "flow_log_position_alloc",
+                "flow_init_ramp",
+                "flow_ramp_alpha",
                 "flow_reserve_alpha",
                 "flow_set_alpha",
                 "flow_transfer",
@@ -324,6 +326,7 @@ class NativeVolume(unittest.TestCase):
         smooth=0.015,
         q_min=LOG_Q_MIN,
         changes=None,
+        ramp=(0.0, 0.0, 0.0),
     ):
         probe = self.probe.log_profile
         probe.argtypes = [
@@ -333,6 +336,7 @@ class NativeVolume(unittest.TestCase):
             ctypes.c_int,
             np.ctypeslib.ndpointer(np.float64, ndim=2, flags="C_CONTIGUOUS"),
             np.ctypeslib.ndpointer(np.float64, ndim=1, flags="C_CONTIGUOUS"),
+            np.ctypeslib.ndpointer(np.float64, shape=(3,), flags="C_CONTIGUOUS"),
             ctypes.c_int,
             ctypes.c_double,
             np.ctypeslib.ndpointer(np.float64, ndim=1, flags="C_CONTIGUOUS"),
@@ -345,12 +349,52 @@ class NativeVolume(unittest.TestCase):
         size = round((data[:, 0].sum() + smooth) * 8000) + 1
         volume = np.empty(size)
         result = probe(
-            alpha, q_min, smooth, len(data), data, values, size, chunk, volume
+            alpha,
+            q_min,
+            smooth,
+            len(data),
+            data,
+            values,
+            np.asarray(ramp, dtype=float),
+            size,
+            chunk,
+            volume,
         )
         nominal = sum(dt * (v + 0.5 * dt * a) for dt, v, a, _ in data)
         self.assertEqual(result, 0)
         self.assertAlmostEqual(volume[-1], nominal, places=10)
         return volume
+
+    def test_continuous_alpha_within_a_move(self):
+        # A symmetric smoothing window preserves a linear position function.
+        # Leave one half-window around each clamp out of this comparison.
+        for q in (0.75, 16.0):
+            phases = [(0.05, q, 0, 1), (0.2, q, 0, 1), (0.05, q, 0, 1)]
+            actual = self.log_profile(
+                phases, alpha=0.9, ramp=(0.3, 0.05 * q, 0.25 * q), chunk=0.007
+            )
+            t = np.arange(len(actual)) / 8000
+            alpha = 0.3 + 0.6 * np.clip((t - 0.05) / 0.2, 0, 1)
+            expected = q * t + alpha * (q if q <= 1 else 1 + math.log(q))
+            keep = (
+                (t > 0.01)
+                & (t < 0.29)
+                & (abs(t - 0.05) > 0.01)
+                & (abs(t - 0.25) > 0.01)
+            )
+            np.testing.assert_allclose(actual[keep], expected[keep], rtol=0, atol=1e-10)
+
+    def test_continuous_alpha_during_acceleration(self):
+        # For q(t) = 0.1 + 2.4 t, V(0.25) = 0.1 mm^3, alpha = 6 V.
+        # Triangular smoothing of a cubic P gives P + half_window^2 P''/12.
+        actual = self.log_profile(
+            [(0.25, 0.1, 2.4, 1)], smooth=0.04, alpha=0.6, ramp=(0, 0, 0.1)
+        )
+        t = np.arange(161, 1840) / 8000
+        q = 0.1 + 2.4 * t
+        v = t * (0.1 + 1.2 * t)
+        expected = v * (1 + 6 * q) + 0.02**2 / 12 * 2.4 * (1 + 18 * q)
+        np.testing.assert_allclose(actual[161:1840], expected, rtol=0, atol=1e-10)
 
     def test_alpha_change_smoothed_across_moves(self):
         # A step at constant Q becomes the integral of the triangular kernel.

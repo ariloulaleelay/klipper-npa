@@ -87,13 +87,15 @@ compare_linear(double k, double smooth)
 // Query positions backwards within each simulated flush at 8 kHz.
 int
 log_profile(double alpha, double q_min, double smooth, int n,
-            const double phases[][4], const double changes[],
+            const double phases[][4], const double changes[], const double ramp[3],
             int count, double chunk, double result[])
 {
     const double area = 2.4, origin = 123., e0 = 7.;
     struct stepper_kinematics *sk =
         flow_log_position_alloc(area, smooth, alpha, q_min);
-    if (!sk || sk->gen_steps_pre_active != smooth*.5
+    if (!sk || (ramp[2] > ramp[1]
+                && !flow_init_ramp(sk, ramp[0], e0+ramp[1]/area, e0+ramp[2]/area))
+        || sk->gen_steps_pre_active != smooth*.5
         || sk->gen_steps_post_active != smooth*.5) {
         flow_free(sk);
         return -1;

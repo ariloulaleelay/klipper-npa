@@ -15,7 +15,7 @@ from time import strftime
 from nonlinear_pa import build
 
 ROOT = Path(__file__).resolve().parent
-SOURCES = ("__init__.py", "build.py", "nonlinear_pa.c")
+SOURCES = ("__init__.py", "build.py", "calibration.py", "nonlinear_pa.c")
 
 
 def updated_config(klippy, config, original, *, upgrading):
@@ -68,9 +68,12 @@ def existing_installation(target, files):
     if not target.exists():
         return False
     expected = set(files) | {build.LIB.name}
-    if not target.is_dir() or any(
+    # Versions before NPA_CALIBRATE shipped without calibration.py.
+    present = {p.name for p in target.iterdir()} if target.is_dir() else set()
+    required = expected - {"calibration.py"}
+    if not required <= present or any(
         (target / name).is_symlink() or not (target / name).is_file()
-        for name in expected
+        for name in expected & present
     ):
         raise ValueError(
             f"Different or incomplete plugin in {target}. Check it before updating."
@@ -78,7 +81,7 @@ def existing_installation(target, files):
     cache = target / "__pycache__"
     if cache.is_dir() and not cache.is_symlink():
         expected.add(cache.name)
-    unexpected = {p.name for p in target.iterdir()} - expected
+    unexpected = present - expected
     if unexpected:
         raise ValueError(
             f"Unexpected files in {target}: {', '.join(sorted(unexpected))}"
@@ -89,7 +92,9 @@ def existing_installation(target, files):
 def backup_if_changed(target, stage, files, backups):
     # Compiler output alone can vary between identical builds.
     if all(
-        (target / name).read_bytes() == (stage / name).read_bytes() for name in files
+        (target / name).is_file()
+        and (target / name).read_bytes() == (stage / name).read_bytes()
+        for name in files
     ):
         return
     backups.mkdir(mode=0o700, exist_ok=True)

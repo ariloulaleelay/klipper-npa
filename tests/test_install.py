@@ -102,6 +102,21 @@ class Installer(unittest.TestCase):
         self.assertEqual(list(backups.glob("*/nonlinear_pa")), [backup])
         self.assertEqual(self.config.read_bytes(), tuned)
 
+    def test_upgrade_from_version_without_calibration(self):
+        self.invoke()
+        module = self.target / "calibration.py"
+        module.unlink()
+        original = self.config.read_bytes()
+        self.invoke()
+        self.assertEqual(
+            module.read_bytes(),
+            (install.ROOT / "nonlinear_pa/calibration.py").read_bytes(),
+        )
+        self.assertEqual(self.config.read_bytes(), original)
+        backups = self.klipper.parent / "klipper-npa-backups"
+        (backup,) = backups.glob("*/nonlinear_pa")
+        self.assertFalse((backup / module.name).exists())
+
     def test_included_macro_stays_in_place_on_install_and_update(self):
         included = self.config.with_name("macros.cfg")
         macro = (
